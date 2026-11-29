@@ -6,10 +6,12 @@ shared-memory ring; these functions only choose what is captured and how often.
 
 from typing import Any, Iterable, Optional
 
-RGB = "rgb"
-FLOW = "flow"
-FLOW_OCCLUDED = "flow_occluded"
-STREAMS = (RGB, FLOW, FLOW_OCCLUDED)
+RGB = "rgb"                    # (H, W, 4) uint8
+OPTICAL_FLOW = "optical_flow"  # (H, W, 2) float32, pixels, on the previous frame's grid
+SCENE_FLOW = "scene_flow"      # (H, W, 3) float32, blocks in the previous camera's axes (HUD: pixels)
+DEPTH = "depth"                # (H, W, 1) float32, planar view depth in blocks; inf = nothing, 0 = HUD
+FLOW_OCCLUDED = "flow_occluded"  # (H, W, 1) uint8, 1 = no valid flow at that pixel
+STREAMS = (RGB, OPTICAL_FLOW, SCENE_FLOW, DEPTH, FLOW_OCCLUDED)
 
 TICK = "tick"
 FIXED_HZ = "fixed_hz"

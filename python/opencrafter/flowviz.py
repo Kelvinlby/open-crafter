@@ -9,6 +9,9 @@ Flow of frame k is defined on frame k-1's pixel grid (see docs/ops/vision.md): a
 a grid point p, where a surface was in the previous frame, and ends at p + flow, where that surface
 is now. Points whose surface is occluded in frame k get no arrow. Hue is the direction (right =
 red, down = yellow-green, left = cyan, up = violet); brightness is full for every drawn arrow.
+
+If the episode has a ``depth`` stream, a third panel shows it on a log scale (red near, blue far;
+black where nothing was rendered, grey on the HUD).
 """
 
 from __future__ import annotations
@@ -63,6 +66,23 @@ def draw_arrows(rgb: np.ndarray, flow: np.ndarray, occluded: np.ndarray | None,
     return cv2.addWeighted(overlay, alpha, rgb, 1.0 - alpha, 0.0)
 
 
+def colour_depth(depth: np.ndarray, near: float = 0.05, far: float = 1024.0) -> np.ndarray:
+    """(H, W, 3) uint8 from depth (H, W, 1): log scale from red (``near``) to blue (``far``),
+    nothing rendered (``inf``) black, HUD (``0``) grey."""
+    cv2 = _cv2()
+    d = depth[..., 0]
+    rendered = np.isfinite(d) & (d > 0)
+    t = np.log(np.clip(np.where(rendered, d, near), near, far) / near) / np.log(far / near)
+    image = cv2.cvtColor(cv2.applyColorMap(((1.0 - t) * 255).astype(np.uint8), cv2.COLORMAP_TURBO), cv2.COLOR_BGR2RGB)
+    image[np.isposinf(d)] = 0
+    image[d == 0] = 128
+    return image
+
+
+def _optional_stream(ep: Episode, name: str):
+    return ep.stream(name) if (ep.path / f"{name}.ocs").exists() else None
+
+
 def _label(image: np.ndarray, text: str) -> None:
     cv2 = _cv2()
     cv2.putText(image, text, (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
@@ -83,10 +103,12 @@ def render(episode_dir: str | Path, output: str | Path, step: int = 24, alpha: f
     if shutil.which("ffmpeg") is None:
         raise RuntimeError("ffmpeg is needed")
     ep = Episode(episode_dir)
-    flow = ep.stream("flow")
-    occluded = ep.stream("flow_occluded") if (ep.path / "flow_occluded.ocs").exists() else None
+    flow = ep.stream("optical_flow")
+    occluded = _optional_stream(ep, "flow_occluded")
+    depth = _optional_stream(ep, "depth")
     width, height = ep.info["config"]["width"], ep.info["config"]["height"]
-    command = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width * 2}x{height}",
+    panels = 3 if depth is not None else 2
+    command = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width * panels}x{height}",
                "-framerate", str(ep.fps), "-i", "-",
                "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
                "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
@@ -100,7 +122,11 @@ def render(episode_dir: str | Path, output: str | Path, step: int = 24, alpha: f
             right = draw_arrows(rgb, flow[index], occluded[index] if occluded is not None else None, step, alpha)
             _label(left, "RGB")
             _label(right, "RGB + optical flow")
-            ffmpeg.stdin.write(np.ascontiguousarray(np.hstack([left, right])).tobytes())
+            images = [left, right]
+            if depth is not None:
+                images.append(colour_depth(depth[index]))
+                _label(images[-1], "depth (log)")
+            ffmpeg.stdin.write(np.ascontiguousarray(np.hstack(images)).tobytes())
             frames += 1
         ffmpeg.stdin.close()
     if ffmpeg.returncode != 0:
@@ -110,7 +136,7 @@ def render(episode_dir: str | Path, output: str | Path, step: int = 24, alpha: f
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("episode", help="episode folder written by ./gradlew encode (with the flow stream)")
+    parser.add_argument("episode", help="episode folder written by ./gradlew encode (with the optical_flow stream)")
     parser.add_argument("output", help="video file to write, e.g. preview.mp4")
     parser.add_argument("--step", type=int, default=24, help="grid spacing of the arrows in pixels (default 24)")
     parser.add_argument("--alpha", type=float, default=0.5, help="arrow opacity (default 0.5)")
