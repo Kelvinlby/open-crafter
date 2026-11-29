@@ -28,6 +28,8 @@ final class FrameSnapshot implements AutoCloseable {
 	int width;
 	int height;
 	boolean handCaptured;
+	/** Moving geometry and GUI elements were recorded (flow was wanted), so flow can refer to this frame. */
+	boolean motionTracked;
 	/** A shader mod drew the hand itself this frame; the vanilla hand pass then draws nothing. */
 	boolean shaderHand;
 	private boolean begun;
@@ -39,6 +41,7 @@ final class FrameSnapshot implements AutoCloseable {
 		gui = GuiFrame.EMPTY;
 		frameIndex = -1;
 		handCaptured = false;
+		motionTracked = false;
 		shaderHand = false;
 		begun = false;
 	}

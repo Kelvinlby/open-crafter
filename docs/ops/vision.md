@@ -9,18 +9,46 @@ connected (`FramePublisher.hasReaders()`) and at least one stream is enabled.
 | Stream | dtype × ch | Content |
 |---|---|---|
 | `rgb` | u8 × 4 | Final presented image (world, hand, HUD, menus), RGBA, A = 255 |
-| `flow` | f32 × 2 | Forward ground-truth flow in pixels, +x right, +y down |
-| `flow_occluded` | u8 × 1 | 1 = the surface at this pixel is not visible in this frame |
+| `optical_flow` | f32 × 2 | Forward ground-truth optical flow in pixels, +x right, +y down |
+| `scene_flow` | f32 × 3 | Forward ground-truth 3D motion of the surface: blocks (world), pixels (HUD) |
+| `depth` | f32 × 1 | Planar depth of this frame in blocks; `+inf` = nothing rendered, `0` = HUD/menu |
+| `flow_occluded` | u8 × 1 | 1 = the surface at this pixel is not visible in this frame (both flows) |
 
 All streams have the framebuffer size, are row-major and top row first, identical on
 OpenGL and Vulkan. Any combination can be enabled. Default after start: `["rgb"]`.
 
-Flow in frame *k* is defined on the pixel grid of the previously **published** frame
-*k − 1*: `flow[p]` is where the surface seen at `p` in frame *k − 1* is in frame *k*, minus `p`.
-`meta.flow_from_frame_index` names frame *k − 1*; it is `-1` (and flow is all zero) for the
-first frame and after a framebuffer resize. If a frame is dropped because no shared-memory
-slot was free, the next frame still refers to it: compare `flow_from_frame_index` with the
-last index you received.
+Both flows in frame *k* are defined on the pixel grid of the previously **published** frame
+*k − 1*: `optical_flow[p]` is where the surface seen at `p` in frame *k − 1* is in frame *k*,
+minus `p`. `meta.flow_from_frame_index` names frame *k − 1*; it is `-1` (and both flows are all
+zero) for the first frame, after a framebuffer resize and when flow was not captured in frame
+*k − 1*. If a frame is dropped because no shared-memory slot was free, the next frame still
+refers to it: compare `flow_from_frame_index` with the last index you received.
+
+**Scene flow.** `scene_flow[p]` is the 3D displacement of the same surface point from frame
+*k − 1* to frame *k*, **relative to the world** (the camera's own motion is not in it), in blocks,
+expressed in the axes of frame *k − 1*'s camera: x right, y down, z forward (into the screen), the
+axes of `optical_flow` and `depth`. Terrain, sky and everything else that does not move is exactly
+0, however the camera moves; entities, block entities, particles, the first-person hand and the
+contact-effect / Hand View objects carry their motion (a turning entity: each point its own).
+The first-person hand is camera-attached, so it carries the camera's motion plus its own swing.
+Surfaces that vanished have scene flow 0 (and are occluded). HUD and menu pixels have no 3D
+position; they get their motion on the screen plane, `(dx, dy, 0)` **in pixels**, equal to their
+optical flow (an item moved between slots, the carried item, the hotbar selection frame), and 0
+when they stay put. `depth == 0` in frame *k − 1* marks those pixels. The camera's motion is in the
+frame meta (`camera`), so the motion relative to the camera can be derived: with `R(k)` the
+world→camera rotation of frame *k* and `c(k)` its position, the point at `X` in frame *k − 1*'s
+camera coordinates is at `R(k)(R(k−1)ᵀ(X + s) + c(k−1) − c(k))` in frame *k*'s, `s` = scene flow.
+
+**Depth.** `depth[p]` belongs to frame *k* itself (aligned with its `rgb`): the distance in blocks
+from the camera to the visible surface along the view axis (the camera-space z, not the length of
+the ray), using the projection the surface was drawn with (the first-person hand has its own
+field of view). Where nothing was rendered (sky, the void, the title screen) it is `+inf`; HUD and
+menu pixels (the HUD mask, see below) are `0`. It never is NaN or negative. To get the 3D point
+of pixel `p`: unproject its NDC with `meta.camera.projection` (`hand_projection` for the hand) and
+scale the view-space ray to `z = −depth`; `view_rotation` and the camera position take it to the
+world. Neither flow nor depth contains NaN.
+
+Requesting only `depth` (no flow stream) skips the flow passes and the moving-object tracking.
 
 ## Ops
 
@@ -52,9 +80,12 @@ and the fixed rate, and shows the status map as it was when the screen opened.
 
 `frame_index`, `capture_nanos` (`Util.getNanos()`, the game clock, at the start of the captured frame),
 `client_tick` (client ticks since start), `game_time` (level game time), `partial_tick`,
-`level_rendered`, `camera` {`x`,`y`,`z`,`yaw`,`pitch`} (as rendered, interpolated),
+`level_rendered`, `camera` {`x`,`y`,`z`,`yaw`,`pitch`} (as rendered, interpolated; when a flow or
+depth stream is captured also `projection` (world, with view bobbing and screen effects),
+`hand_projection` and `view_rotation` (world → view), each 16 floats column-major, OpenGL
+conventions: view space x right, y up, looking down −z),
 `width`, `height`, `backend` (`OpenGL` / `Vulkan`), `shader_pack_in_use`,
-`flow_from_frame_index`, plus entries added by other modules (`interactions`, see
+`flow_from_frame_index` (see above), plus entries added by other modules (`interactions`, see
 `docs/ops/interaction.md`).
 
 ## How it works
@@ -63,8 +94,8 @@ Hook points (all in `mixin/vision`, delegating to `client.vision.VisionHooks`):
 
 | Hook | Purpose |
 |---|---|
-| `Minecraft.renderFrame` HEAD | decide whether this frame is captured (rate pacing), arm flow recording |
-| after `GameRenderer.render()` in `renderFrame` | final image ready: publish finished readbacks, issue RGB/flow GPU work + async copies |
+| `Minecraft.renderFrame` HEAD | decide whether this frame is captured (rate pacing), arm the snapshots (and motion recording when flow is wanted) |
+| after `GameRenderer.render()` in `renderFrame` | final image ready: publish finished readbacks, issue RGB/flow/depth GPU work + async copies |
 | `GameRenderer.renderLevel`: projection buffer arg, after `LevelRenderer.render` | exact world projection (incl. bobbing/nausea); snapshot world depth before the hand clears it |
 | `GameRenderer.render3dHud`: hand projection, around `renderItemInHand` | hand projection; snapshot hand depth |
 | `LevelRenderer.render` around `submitFeatures` | marks world submits |
@@ -90,11 +121,14 @@ the frame is skipped (`frames_dropped_busy_gpu`).
 moving objects. When frame *k* is captured, own GPU passes compute flow from frame *k − 1*:
 
 1. *Static*: every pixel's reference depth is unprojected with the reference camera and
-   projected with the current one (sky: as a direction, rotation only).
+   projected with the current one (sky: as a direction, rotation only). Scene flow 0.
 2. *Motion*: recorded triangles of entities, block entities, quad particles and the
    first-person hand are rasterised at their reference position (kept only where they
    match the reference depth, i.e. were visible); each fragment interpolates the triangle's
-   current view-space position perspective-correctly and projects it.
+   reference and current view-space positions perspective-correctly and projects the current
+   one. Scene flow: both positions are taken back to world space with their frame's view
+   rotation and camera position, subtracted, and rotated into the reference camera's axes.
+   Flow and scene flow go to two render targets of the same pass.
 3. *Occlusion*: the surface point's current position is sub-pixel, so near a depth edge
    the texel it lands in may show the other surface. The point counts as visible when any
    texel in the 3×3 neighbourhood of that texel holds the same surface (distance within
@@ -116,15 +150,25 @@ moving objects. When frame *k* is captured, own GPU passes compute flow from fra
    elements that vanished are drawn as occluded; elements that moved or appeared are drawn where
    they are now into a cover mask.
 5. *Resolve*: pixels of moved/vanished GUI elements get the element's motion (occluded if it
-   vanished, left the screen or its scissor area); other HUD/menu pixels get flow 0 and are
-   occluded only if a moved/new GUI element covers them now; world pixels are also occluded
-   when they land under such an element. Rows are flipped and y negated.
+   vanished, left the screen or its scissor area), as optical flow and as scene flow
+   `(dx, dy, 0)`; other HUD/menu pixels get flow 0 and are occluded only if a moved/new GUI
+   element covers them now; world pixels are also occluded when they land under such an
+   element. Rows are flipped and y negated. Scene flow is then spread over a three times wider
+   R32F target (one texel per component: 3-channel render targets are not portable), so its
+   readback is exactly `(H, W, 3)` floats.
+6. *Depth* (every captured frame, also without a reference): the current HUD mask gives 0;
+   else the current hand depth unprojected with the hand projection; else the world depth
+   unprojected with the world projection; `+inf` where the depth buffer still holds its clear
+   value or no level was rendered.
 
 The HUD mask replays the GUI's own draw calls (same buffers, projection, scissor) into an R8
 target; a GUI fragment counts when its alpha ≥ 0.1. The vignette and nausea/portal overlays
 tint the world rather than cover it and are not in the mask.
 
 ## Accuracy
+
+Scene flow is exact wherever optical flow is (same correspondences); depth is exact up to
+float precision of the depth buffer.
 
 | Content | Flow |
 |---|---|
@@ -143,6 +187,10 @@ tint the world rather than cover it and are not in the mask.
 
 Approximations and known limits:
 
+- Where two surfaces of the same moving object lie within the visibility tolerance of the
+  motion pass (0.01 + 0.5 % of the distance, e.g. an arm against the body), the triangle drawn
+  last provides the pixel's flow; under rotation the two points move slightly differently
+  (measured: 2–3 mm of scene flow on 16 % of a turning armor stand's pixels, 4°/frame at 5 blocks).
 - Submits are matched by owner + model root part (or feature type) + per-owner ordinal and
   must have the same vertex layout in both frames. A part whose layout changes between the
   two frames (e.g. equipment swapped) is reported occluded for that one frame; if a renderer
@@ -186,7 +234,9 @@ Verified in a dev client with Sodium 0.9.2 + Iris 1.11.7 (Minecraft 26.3, OpenGL
   leaves, grass, water waves) is not known to the sensor, so those surfaces are reprojected as
   static and their moving edges come out occluded or slightly wrong; a pack may also write a
   depth that differs from the vanilla one. Turn waving foliage off in the pack's settings (or
-  use no pack) where exact flow matters. `meta.shader_pack_in_use` /
+  use no pack) where exact flow matters. Depth and scene flow follow the same rules: depth comes
+  from the depth buffer the pack wrote (checked with Complementary r5.10 against CPU ray casts,
+  see above); scene flow of entities and the hand is exact as their flow is. `meta.shader_pack_in_use` /
   `vision.status.shader_pack_in_use` report the state.
 - Vulkan backend: Iris 1.11.7 does not start there (no Iris log, `shader_pack_in_use` stays
   false with a pack selected), so shader packs only exist on OpenGL. With Iris and Sodium
@@ -206,9 +256,11 @@ JVM system properties (e.g. via `JAVA_TOOL_OPTIONS` for `./gradlew runClient`):
 
 | Property | Effect |
 |---|---|
-| `opencrafter.vision.dump=N` | write N frames to `run/open-crafter-dump/` instead of shared memory (`*_rgb.png/.npy`, `*_flow.npy`, `*_flow_occluded.png/.npy`, `*_meta.txt`) |
+| `opencrafter.vision.dump=N` | write N frames to `run/open-crafter-dump/` instead of shared memory (`*_<stream>.npy` per stream, a PNG for u8 streams, `*_meta.json`) |
 | `opencrafter.vision.dumpSkip=S` | skip the first S captured frames (default 40) |
-| `opencrafter.vision.streams=rgb,flow,...` | initial stream selection |
+| `opencrafter.vision.streams=rgb,optical_flow,...` | initial stream selection |
+| `opencrafter.vision.groundTruth=true` | add a `ground_truth` meta entry read from the game at capture: camera view-projection (no bobbing), nearby entities' rendered position and body yaw, CPU ray-cast planar depth of a 32×18 grid of pixel centers |
+| `opencrafter.vision.debugHotbarPeriod=N` | select the next hotbar slot every N ticks |
 | `opencrafter.vision.debugWorld=<name>` | open or create that singleplayer world from the title screen |
 | `opencrafter.vision.debugCommands=a;b` | run these commands once in the world (`+` = space) |
 | `opencrafter.vision.debugCommandPeriod=N` | repeat them every N ticks |
@@ -224,6 +276,26 @@ sampled at `p + flow`, non-occluded pixels; "zero" = same with flow 0):
 | Yaw + strafe, mobs | 1.6–1.8 vs 4.7–5.2; on mobs 3–8 vs 9–54 | 4.1–4.5 vs 26–30 |
 | Particle cloud, static camera | particles 7–8 vs 57–59 | – |
 | Hotbar slot switch (GUI scale 2), selection frame | 1.5–4.8 vs 72–92 (dx = 40 px × slot delta, dy = 0; occluded = the slot it lands on) | – |
+
+Scene flow and depth were checked against world state read from the game at the moment of capture
+(`opencrafter.vision.groundTruth`, 854×480): an armor stand teleported by (0.03, 0.01, 0) blocks
+and turned 3° every tick in front of a stone platform and wall, the camera strafing 0.02
+blocks/tick and turning 0.2°/tick, the hotbar slot changing every 7 ticks.
+
+| Check | OpenGL | Vulkan (lavapipe) | OpenGL + Iris (Complementary r5.10) |
+|---|---|---|---|
+| depth vs CPU ray cast of the block shapes, 576 pixel centers/frame (median relative error) | 6e-7 | 1e-8 | 4e-5 |
+| sky pixels: depth `+inf`, scene flow | exactly 0 | exactly 0 | exactly 0 |
+| static world scene flow while the camera moves (max) | 0 | 0 | 0 |
+| armor stand scene flow vs its rendered position and yaw (median / p99, blocks) | 1e-6 / 2.3e-3 | 1e-6 / 6e-3 | 1e-6 / 2.3e-3 |
+| optical flow vs reprojecting depth + scene flow with both frames' matrices (median / p99, px) | 3e-5 / 9e-4 | 3e-5 / 1e-4 | 3e-5 / 1e-3 |
+| moving hotbar frame: scene flow − (dx, dy, 0) | exactly 0 | exactly 0 | exactly 0 |
+| published `projection · view_rotation` vs the game camera's (max abs) | 3e-8 | – | 3e-8 |
+
+Ray-cast probes that disagree are the first-person hand and the armor stand (the ray cast only
+sees blocks). The armor stand's base plate counter-rotates (`ArmorStandModel`), so it does not
+turn in the world, and scene flow shows exactly that. Requesting `["rgb", "depth"]` alone gives the
+same depth with `flow_from_frame_index = -1`.
 
 Residual error comes from nearest-pixel sampling of sub-pixel flow on high-frequency
 textures and from sprite animation.

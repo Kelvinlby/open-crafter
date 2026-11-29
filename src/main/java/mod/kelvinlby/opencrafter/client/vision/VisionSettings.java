@@ -26,6 +26,11 @@ public final class VisionSettings {
 		public boolean wantsFlow() {
 			return streams.stream().anyMatch(VisionStream::isFlow);
 		}
+
+		/** Flow or depth is wanted: the frame's depth/camera/HUD snapshots are taken. */
+		public boolean wantsSnapshots() {
+			return streams.stream().anyMatch(VisionStream::usesSnapshots);
+		}
 	}
 
 	public static final double MIN_HZ = 0.1;

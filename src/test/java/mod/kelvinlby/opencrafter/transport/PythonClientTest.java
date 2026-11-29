@@ -107,20 +107,20 @@ class PythonClientTest {
 		assertTrue(output.contains("background=False: OK"), output);
 	}
 
-	/** rgb = (x + y*w + index) % 251 (+channel), alpha 255; flow = (x, -y); one occluded pixel per row. */
+	/** rgb = (x + y*w + index) % 251 (+channel), alpha 255; optical_flow = (x, -y); one occluded pixel per row. */
 	private Object publishTestFrame(Args args) {
 		int width = args.integer("width");
 		int height = args.integer("height");
 		int index = args.integer("index");
 		FrameSlot slot = transport.frames().acquire(List.of(
 			new StreamSpec("rgb", DType.UINT8, 4, width, height),
-			new StreamSpec("flow", DType.FLOAT32, 2, width, height),
+			new StreamSpec("optical_flow", DType.FLOAT32, 2, width, height),
 			new StreamSpec("flow_occluded", DType.UINT8, 1, width, height)));
 		if (slot == null) {
 			throw new IllegalStateException("no free slot");
 		}
 		fillRgb(slot.stream("rgb"), width, height, index);
-		fillFlow(slot.stream("flow"), width, height);
+		fillFlow(slot.stream("optical_flow"), width, height);
 		fillOccluded(slot.stream("flow_occluded"), width, height);
 		slot.setMeta(Map.of("index", index, "size", List.of(width, height)));
 		slot.commit(index, System.nanoTime());

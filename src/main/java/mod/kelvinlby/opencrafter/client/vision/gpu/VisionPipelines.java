@@ -26,6 +26,9 @@ public final class VisionPipelines {
 	public static final GpuFormat FLOW_WORK_FORMAT = GpuFormat.RGBA32_FLOAT;
 	public static final GpuFormat FLOW_FORMAT = GpuFormat.RG32_FLOAT;
 	public static final GpuFormat OCCLUDED_FORMAT = GpuFormat.R8_UNORM;
+	/** Published depth, and published scene flow as one texel per component (3-channel targets are not portable). */
+	public static final GpuFormat DEPTH_FORMAT = GpuFormat.R32_FLOAT;
+	public static final int SCENE_FLOW_COMPONENTS = 3;
 
 	/** Vertex layout of recorded moving geometry: view-space position in the reference and current frame. */
 	public static final VertexFormat MOTION_FORMAT = VertexFormat.builder(0)
@@ -88,7 +91,8 @@ public final class VisionPipelines {
 			.withFragmentShader(OpenCrafter.id("core/vision_flow_static"))
 			.withBindGroupLayout(FLOW_UNIFORMS)
 			.withBindGroupLayout(samplers("PrevWorldDepth", "PrevHandDepth", "CurWorldDepth", "CurHandDepth"))
-			.withColorTargetState(target(FLOW_WORK_FORMAT))
+			.withColorTargetState(0, target(FLOW_WORK_FORMAT))
+			.withColorTargetState(1, target(FLOW_WORK_FORMAT))
 			.build()
 	);
 
@@ -113,9 +117,29 @@ public final class VisionPipelines {
 	public static final RenderPipeline FLOW_RESOLVE = RenderPipelines.registerOptional(
 		fullscreen("vision_flow_resolve", true)
 			.withFragmentShader(OpenCrafter.id("core/vision_flow_resolve"))
-			.withBindGroupLayout(samplers("FlowWork", "PrevHudMask", "GuiFlow", "CurGuiCover"))
+			.withBindGroupLayout(samplers("FlowWork", "SceneWork", "PrevHudMask", "GuiFlow", "CurGuiCover"))
 			.withColorTargetState(0, target(FLOW_FORMAT))
 			.withColorTargetState(1, target(OCCLUDED_FORMAT))
+			.withColorTargetState(2, target(FLOW_WORK_FORMAT))
+			.build()
+	);
+
+	/** Spreads a top-first RGBA32F image over a three times wider R32F target: x, y, z per pixel. */
+	public static final RenderPipeline PACK_VEC3 = RenderPipelines.registerOptional(
+		fullscreen("vision_pack_vec3", false)
+			.withFragmentShader(OpenCrafter.id("core/vision_pack_vec3"))
+			.withBindGroupLayout(BindGroupLayouts.IN_SAMPLER)
+			.withColorTargetState(target(DEPTH_FORMAT))
+			.build()
+	);
+
+	/** Planar view depth of the current frame, top row first. */
+	public static final RenderPipeline DEPTH = RenderPipelines.registerOptional(
+		fullscreen("vision_depth", true)
+			.withFragmentShader(OpenCrafter.id("core/vision_depth"))
+			.withBindGroupLayout(FLOW_UNIFORMS)
+			.withBindGroupLayout(samplers("CurWorldDepth", "CurHandDepth", "CurHudMask"))
+			.withColorTargetState(target(DEPTH_FORMAT))
 			.build()
 	);
 
@@ -177,7 +201,8 @@ public final class VisionPipelines {
 			.withVertexBinding(0, MOTION_FORMAT)
 			.withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
 			.withCull(false)
-			.withColorTargetState(target(FLOW_WORK_FORMAT));
+			.withColorTargetState(0, target(FLOW_WORK_FORMAT))
+			.withColorTargetState(1, target(FLOW_WORK_FORMAT));
 	}
 
 	static BindGroupLayout samplers(String... names) {

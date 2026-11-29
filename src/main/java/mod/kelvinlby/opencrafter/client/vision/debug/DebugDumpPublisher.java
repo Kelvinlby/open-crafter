@@ -21,8 +21,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * <p>Enabled with {@code -Dopencrafter.vision.dump=N} (number of frames to write, after
  * skipping {@code -Dopencrafter.vision.dumpSkip=S} frames, default 40). Files go to
- * {@code <run dir>/open-crafter-dump/}: {@code <index>_rgb.png}, {@code <index>_flow.npy},
- * {@code <index>_flow_occluded.png} and {@code <index>_meta.txt}. Disk I/O runs on a
+ * {@code <run dir>/open-crafter-dump/}: {@code <index>_rgb.png}, {@code <index>_<stream>.npy}
+ * for every stream, a PNG for u8 streams and {@code <index>_meta.json}. Disk I/O runs on a
  * background thread; the slot memory is a heap copy so the render thread never waits.
  */
 public final class DebugDumpPublisher implements FramePublisher {

@@ -65,6 +65,16 @@ public final class DebugScenario {
 			player.setYRot(player.getYRot() + spinDegreesPerTick);
 			strafe(player);
 			useNow(minecraft);
+			switchHotbarNow(minecraft);
+		}
+	}
+
+	/** {@code -Dopencrafter.vision.debugHotbarPeriod=N} selects the next hotbar slot every N ticks (moves the selection frame). */
+	private void switchHotbarNow(Minecraft minecraft) {
+		int period = Integer.getInteger("opencrafter.vision.debugHotbarPeriod", 0);
+		if (period > 0 && (ticksInWorld - SETTLE_TICKS) % period == 0) {
+			int next = (ticksInWorld - SETTLE_TICKS) / period % minecraft.options.keyHotbarSlots.length;
+			KeyMappings.click(minecraft.options.keyHotbarSlots[next]);
 		}
 	}
 

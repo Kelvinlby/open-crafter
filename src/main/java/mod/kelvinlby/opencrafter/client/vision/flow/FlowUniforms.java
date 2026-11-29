@@ -14,7 +14,7 @@ import java.nio.ByteBuffer;
 /** The {@code VisionFlow} uniform block (see shaders/include/vision_flow.glsl), uploaded once per capture. */
 public final class FlowUniforms implements AutoCloseable {
 	public static final String NAME = VisionPipelines.FLOW_UNIFORM_BLOCK;
-	private static final int MATRICES = 10;
+	private static final int MATRICES = 12;
 	private static final int VECTORS = 4;
 	private static final int SIZE = MATRICES * 64 + VECTORS * 16;
 
@@ -49,6 +49,8 @@ public final class FlowUniforms implements AutoCloseable {
 		builder.putMat4f(inverse(prev.handProjection));
 		builder.putMat4f(cur.handProjection);
 		builder.putMat4f(inverse(cur.handProjection));
+		builder.putMat4f(prev.viewRotation);
+		builder.putMat4f(inverse(cur.viewRotation));
 	}
 
 	/** Inverted in double precision: projections with a tiny near plane lose digits in float. */

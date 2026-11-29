@@ -9,7 +9,9 @@ import java.util.Locale;
 /** The image streams the vision sensor can publish (see docs/ARCHITECTURE.md, "Vision streams"). */
 public enum VisionStream {
 	RGB("rgb", DType.UINT8, 4),
-	FLOW("flow", DType.FLOAT32, 2),
+	OPTICAL_FLOW("optical_flow", DType.FLOAT32, 2),
+	SCENE_FLOW("scene_flow", DType.FLOAT32, 3),
+	DEPTH("depth", DType.FLOAT32, 1),
 	FLOW_OCCLUDED("flow_occluded", DType.UINT8, 1);
 
 	public final String wireName;
@@ -30,8 +32,13 @@ public enum VisionStream {
 		return (long) width * height * channels * dtype.bytes;
 	}
 
-	/** True for the streams produced by the optical-flow passes. */
+	/** True for the streams computed between two captured frames (they need moving objects tracked). */
 	public boolean isFlow() {
+		return this == OPTICAL_FLOW || this == SCENE_FLOW || this == FLOW_OCCLUDED;
+	}
+
+	/** True for the streams computed from the frame snapshots of the flow stage (flow and depth). */
+	public boolean usesSnapshots() {
 		return this != RGB;
 	}
 

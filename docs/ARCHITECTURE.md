@@ -114,12 +114,15 @@ OpenGL and Vulkan, with or without shader packs.
 | Stream | dtype × channels | Meaning |
 |---|---|---|
 | `rgb` | u8 × 4 | Final presented image (world, hand, HUD, menus), RGBA with A = 255 |
-| `flow` | f32 × 2 | Forward ground-truth flow, pixels, +x right, +y down |
-| `flow_occluded` | u8 × 1 | 1 = this pixel's surface is not visible in the next frame; ignore its flow |
+| `optical_flow` | f32 × 2 | Forward ground-truth optical flow, pixels, +x right, +y down |
+| `scene_flow` | f32 × 3 | Forward 3D motion of the surface relative to the world, blocks, frame k-1 camera axes (x right, y down, z forward); HUD: (dx, dy, 0) pixels |
+| `depth` | f32 × 1 | Planar view depth of this frame, blocks; `+inf` = nothing rendered (sky, void), `0` = HUD/menu |
+| `flow_occluded` | u8 × 1 | 1 = this pixel's surface is not visible in the next frame; ignore its flows |
 
-Flow semantics: frame *k* carries `flow_{k-1→k}` defined on the **pixel grid of the
-previous published frame k-1**: pixel p of frame k-1 shows surface point S; `flow[p]` is
-where S projects in frame k minus p. "Published" matters: with a 20 Hz push rate the
+Flow semantics: frame *k* carries `optical_flow_{k-1→k}` and `scene_flow_{k-1→k}` defined on
+the **pixel grid of the previous published frame k-1**: pixel p of frame k-1 shows surface
+point S; `optical_flow[p]` is where S projects in frame k minus p, `scene_flow[p]` is how far S
+moved in the world (static geometry: 0). `depth` is frame k's own (details: `docs/ops/vision.md`). "Published" matters: with a 20 Hz push rate the
 flow spans the two pushed frames, not two consecutive rendered frames.
 `flow_occluded[p] = 1` when S is hidden in frame k (behind something, mined/removed,
 left the view, entity despawned). HUD/menu pixels that stay put have flow 0 and are not

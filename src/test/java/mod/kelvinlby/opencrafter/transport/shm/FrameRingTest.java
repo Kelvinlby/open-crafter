@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class FrameRingTest {
 	private static final StreamSpec RGB = new StreamSpec("rgb", DType.UINT8, 4, 8, 4);
-	private static final StreamSpec FLOW = new StreamSpec("flow", DType.FLOAT32, 2, 8, 4);
+	private static final StreamSpec FLOW = new StreamSpec("optical_flow", DType.FLOAT32, 2, 8, 4);
 
 	@TempDir
 	Path dir;
@@ -102,7 +102,7 @@ class FrameRingTest {
 	void commitPublishesStreamsMetaAndLatestPointer() throws IOException {
 		FrameSlot slot = ring.acquire(List.of(RGB, FLOW));
 		slot.stream("rgb").put(0, (byte) 42);
-		slot.stream("flow").putFloat(4, 1.5f);
+		slot.stream("optical_flow").putFloat(4, 1.5f);
 		slot.setMeta(Map.of("tick", 99));
 		slot.commit(7, 123_456);
 
@@ -276,7 +276,7 @@ class FrameRingTest {
 	@Test
 	void streamBufferIsLittleEndianAndExactlySized() {
 		FrameSlot slot = ring.acquire(List.of(FLOW));
-		ByteBuffer flow = slot.stream("flow");
+		ByteBuffer flow = slot.stream("optical_flow");
 		assertEquals(0, flow.position());
 		assertEquals(FLOW.byteSize(), flow.limit());
 		assertEquals(ByteOrder.LITTLE_ENDIAN, flow.order());

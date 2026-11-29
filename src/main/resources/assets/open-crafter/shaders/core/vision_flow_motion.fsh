@@ -9,6 +9,7 @@
 // 2 = it vanished from on top of world geometry (a hand object that landed, a world object that
 // settled onto the real block), so the world under it, already there in the reference frame,
 // is what was seen.
+// The second target gets the surface's scene flow (0 where it vanished or handed over to the world).
 
 uniform sampler2D PrevDepth;       // reference world depth, or reference hand depth with HAND
 uniform sampler2D CurHandDepth;
@@ -18,9 +19,10 @@ uniform sampler2D PrevWorldDepth;
 #endif
 
 layout(location = 0) in vec4 curPosition;
-layout(location = 1) in float prevDistance;
+layout(location = 1) in vec3 prevPosition;
 
 layout(location = 0) out vec4 result;
+layout(location = 1) out vec4 sceneResult;
 
 #ifdef HAND
 #define PREV_INV_PROJ PrevInvHandProj
@@ -36,7 +38,7 @@ bool wasVisible() {
         return false;
     }
     float visibleDistance = -vision_unproject(PREV_INV_PROJ, vision_pixelToNdc(gl_FragCoord.xy), depth).z;
-    return abs(visibleDistance - prevDistance) <= 0.01 + 0.005 * visibleDistance;
+    return abs(visibleDistance + prevPosition.z) <= 0.01 + 0.005 * visibleDistance;
 }
 
 bool isOccludedAt(vec2 pixel, float distance) {
@@ -55,6 +57,7 @@ void main() {
     if (!wasVisible()) {
         discard;
     }
+    sceneResult = vision_noSceneFlow();
 #ifdef HAND
     if (curPosition.w > 1.5) {
         result = vision_staticFlow(PrevWorldDepth, CurWorldDepth, CurHandDepth, gl_FragCoord.xy);
@@ -77,4 +80,5 @@ void main() {
     }
     vec2 pixel = vision_ndcToPixel(clip.xy / clip.w);
     result = vision_result(pixel - gl_FragCoord.xy, isOccludedAt(pixel, -curPosition.z));
+    sceneResult = vision_sceneFlow(prevPosition, curPosition.xyz);
 }

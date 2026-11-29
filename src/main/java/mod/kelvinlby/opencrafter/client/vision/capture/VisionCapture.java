@@ -55,7 +55,8 @@ public final class VisionCapture {
 	/** Start of {@code Minecraft.renderFrame}: decide whether this frame will be captured. */
 	public void onFrameStart() {
 		request = decideCapture();
-		flow.onFrameStart(request != null && request.settings().wantsFlow());
+		boolean capturing = request != null && request.settings().wantsSnapshots();
+		flow.onFrameStart(capturing, capturing && request.settings().wantsFlow());
 	}
 
 	/** After {@code GameRenderer.render()}: the main target now holds the final presented image. */
@@ -100,14 +101,16 @@ public final class VisionCapture {
 			return;
 		}
 		long frameIndex = nextFrameIndex++;
-		FlowStage.Output flowOutput = current.settings().wantsFlow() ? flow.render(frameIndex, width, height) : null;
+		VisionSettings.Snapshot settings = current.settings();
+		FlowStage.Output flowOutput = settings.wantsSnapshots() ? flow.render(frameIndex, width, height, settings.wantsFlow()) : null;
 		long flowFrom = flowOutput == null ? -1L : flowOutput.fromFrameIndex();
-		slot.begin(FrameMetaCollector.collect(frameIndex, current.nanos(), current.clientTick(), width, height, flowFrom, annotators));
-		if (current.settings().wants(VisionStream.RGB)) {
+		CameraMatrices matrices = flowOutput == null ? null : flowOutput.camera();
+		slot.begin(FrameMetaCollector.collect(frameIndex, current.nanos(), current.clientTick(), width, height, flowFrom, matrices, annotators));
+		if (settings.wants(VisionStream.RGB)) {
 			slot.copy(VisionStream.RGB, rgbPass.run(color, width, height));
 		}
 		if (flowOutput != null) {
-			copyFlow(current.settings(), slot, flowOutput);
+			copyFlow(settings, slot, flowOutput);
 		}
 		stats.onCaptured(width, height);
 		stats.setBackend(slot.meta().backend());
@@ -125,8 +128,10 @@ public final class VisionCapture {
 	}
 
 	private static void copyFlow(VisionSettings.Snapshot snapshot, ReadbackSlot slot, FlowStage.Output output) {
-		copyIfWanted(snapshot, slot, VisionStream.FLOW, output.flow());
+		copyIfWanted(snapshot, slot, VisionStream.OPTICAL_FLOW, output.opticalFlow());
+		copyIfWanted(snapshot, slot, VisionStream.SCENE_FLOW, output.sceneFlow());
 		copyIfWanted(snapshot, slot, VisionStream.FLOW_OCCLUDED, output.occluded());
+		copyIfWanted(snapshot, slot, VisionStream.DEPTH, output.depth());
 	}
 
 	private static void copyIfWanted(VisionSettings.Snapshot snapshot, ReadbackSlot slot, VisionStream stream, GpuTexture texture) {

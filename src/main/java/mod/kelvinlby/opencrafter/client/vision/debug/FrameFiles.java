@@ -4,6 +4,9 @@ import mod.kelvinlby.opencrafter.OpenCrafter;
 import mod.kelvinlby.opencrafter.api.frame.DType;
 import mod.kelvinlby.opencrafter.api.frame.StreamSpec;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
@@ -18,6 +21,8 @@ import java.util.Map;
 
 /** Writes one debug frame: u8 streams as PNG, f32 streams as little-endian .npy, meta as text. */
 final class FrameFiles {
+	private static final Gson META_JSON = new GsonBuilder().serializeNulls().serializeSpecialFloatingPointValues().create();
+
 	private FrameFiles() {
 	}
 
@@ -33,7 +38,7 @@ final class FrameFiles {
 				}
 				writeNpy(base.resolveSibling(base.getFileName() + ".npy"), spec, data);
 			}
-			Files.writeString(directory.resolve(prefix + "meta.txt"), meta.toString());
+			Files.writeString(directory.resolve(prefix + "meta.json"), META_JSON.toJson(meta));
 		} catch (IOException | RuntimeException e) {
 			OpenCrafter.LOGGER.error("Vision dump of frame {} failed", frameIndex, e);
 		}

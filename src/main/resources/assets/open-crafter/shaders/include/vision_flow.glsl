@@ -1,7 +1,7 @@
 #ifndef OPEN_CRAFTER_VISION_FLOW_GLSL
 #define OPEN_CRAFTER_VISION_FLOW_GLSL
 
-// Shared state of the optical-flow passes. "Prev" is the reference (previously published)
+// Shared state of the flow and depth passes. "Prev" is the reference (previously published)
 // frame, "Cur" the frame being published. All pixel coordinates here are render-target
 // coordinates: row 0 is NDC y = -1 on both backends, +y points up; the resolve pass flips
 // rows and the y sign for publishing.
@@ -16,6 +16,8 @@ layout(std140) uniform VisionFlow {
     mat4 PrevInvHandProj;
     mat4 CurHandProj;
     mat4 CurInvHandProj;
+    mat4 PrevView;        // view rotation of the reference frame
+    mat4 CurInvView;      // inverse view rotation of the current frame
     vec4 CameraDelta;     // xyz: reference camera position minus current camera position
     vec4 ScreenSize;      // width, height, 1/width, 1/height
     vec4 DepthInfo;       // x: 1 if NDC z == depth else NDC z == 2 depth - 1; y/z: clear depth of prev/cur
@@ -112,6 +114,20 @@ vec4 vision_result(vec2 flow, bool occluded) {
 
 vec4 vision_occludedResult() {
     return vec4(0.0, 0.0, 1.0, 0.0);
+}
+
+// Scene flow of a surface point given in view space of both frames (hand or world view space,
+// both are camera-relative with the camera's axes): its world-space displacement, camera motion
+// excluded, in the reference camera's axes with x right, y down, z forward (into the screen).
+vec4 vision_sceneFlow(vec3 prevView, vec3 curView) {
+    vec3 worldFromPrevCamera = (CurInvView * vec4(curView, 0.0)).xyz - CameraDelta.xyz;
+    vec3 delta = (PrevView * vec4(worldFromPrevCamera, 0.0)).xyz - prevView;
+    return vec4(delta.x, -delta.y, -delta.z, 0.0);
+}
+
+// Scene flow of anything that does not move in the world (terrain, sky, vanished surfaces).
+vec4 vision_noSceneFlow() {
+    return vec4(0.0);
 }
 
 // ---- rigid world geometry and sky ----

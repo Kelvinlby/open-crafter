@@ -1,5 +1,6 @@
 package mod.kelvinlby.opencrafter.client.vision.flow;
 
+import mod.kelvinlby.opencrafter.client.vision.capture.CameraMatrices;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Vector4f;
@@ -26,6 +27,10 @@ public final class CameraSnapshot {
 		y = 0;
 		z = 0;
 		levelRendered = false;
+	}
+
+	public CameraMatrices matrices() {
+		return new CameraMatrices(worldProjection.get(new float[16]), handProjection.get(new float[16]), viewRotation.get(new float[16]));
 	}
 
 	/** Depth-buffer value of "nothing rendered" (0 with Minecraft's reversed Z, 1 for a standard projection). */

@@ -7,6 +7,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.state.GameRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
+import org.jspecify.annotations.Nullable;
 
 /** Reads frame metadata from the render state extracted for the frame that was just rendered. */
 final class FrameMetaCollector {
@@ -14,7 +15,7 @@ final class FrameMetaCollector {
 	}
 
 	static FrameMeta collect(long frameIndex, long captureNanos, long clientTick, int width, int height, long flowFrom,
-		FrameAnnotators annotators) {
+		@Nullable CameraMatrices cameraMatrices, FrameAnnotators annotators) {
 		GameRenderState gameState = Minecraft.getInstance().gameRenderer.gameRenderState();
 		LevelRenderState level = gameState.levelRenderState;
 		CameraRenderState camera = level.cameraRenderState;
@@ -36,6 +37,7 @@ final class FrameMetaCollector {
 			backendName(),
 			ShaderModCompat.isShaderPackInUse(),
 			flowFrom,
+			cameraMatrices,
 			annotators.annotate(frameIndex, width, height)
 		);
 	}

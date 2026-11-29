@@ -13,7 +13,7 @@ layout(location = 0) in vec3 PrevPosition;
 layout(location = 1) in vec4 CurPosition;   // w = 1 if the object still exists with the same shape
 
 layout(location = 0) out vec4 curPosition;
-layout(location = 1) out float prevDistance;
+layout(location = 1) out vec3 prevPosition;
 
 void main() {
 #ifdef HAND
@@ -22,5 +22,5 @@ void main() {
     gl_Position = PrevProj * vec4(PrevPosition, 1.0);
 #endif
     curPosition = CurPosition;
-    prevDistance = -PrevPosition.z;
+    prevPosition = PrevPosition;
 }
