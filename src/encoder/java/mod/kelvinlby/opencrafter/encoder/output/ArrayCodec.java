@@ -5,7 +5,7 @@ import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 
 /**
- * Turns one frame of a vision stream into bytes that compress well. Float fields (optical flow)
+ * Turns one frame of a vision stream into bytes that compress well. Float fields (flow, depth)
  * are smooth, so each channel becomes its own plane, every element is replaced by its difference
  * to its left neighbour (on the integer bit pattern, so the transform is exact and reversible),
  * and the bytes are shuffled into planes (all low bytes, then all high bytes). On real flow this
@@ -27,16 +27,32 @@ public sealed interface ArrayCodec {
 		return 1.0;
 	}
 
-	static ArrayCodec forFlow(String precision, double q16Scale) {
+	/** A flow field (optical or scene flow) of {@code channels} floats per pixel. */
+	static ArrayCodec forVectors(String precision, int channels, double q16Scale) {
 		return switch (precision) {
-			case "f16" -> new HalfFloat(2);
-			case "f32" -> new Float32(2);
-			case "q16" -> new Fixed16(2, q16Scale);
+			case "f16" -> new HalfFloat(channels);
+			case "f32" -> new Float32(channels);
+			case "q16" -> new Fixed16(channels, q16Scale);
 			default -> throw new IllegalArgumentException("Unknown flow precision: " + precision + " (f16, f32, q16)");
 		};
 	}
 
-	/** float32 → IEEE half (round to nearest even), planar, horizontal delta, 2 byte planes. */
+	/**
+	 * Depth, one float per pixel. Both float codecs keep {@code +inf} (nothing rendered) and
+	 * {@code 0.0} (HUD) exactly; fixed point could not, so it is not offered.
+	 */
+	static ArrayCodec forDepth(String precision) {
+		return switch (precision) {
+			case "f16" -> new HalfFloat(1);
+			case "f32" -> new Float32(1);
+			default -> throw new IllegalArgumentException("Unknown depth precision: " + precision + " (f16, f32)");
+		};
+	}
+
+	/**
+	 * float32 → IEEE half (round to nearest even; ±inf stays ±inf, beyond ±65504 becomes ±inf),
+	 * planar, horizontal delta, 2 byte planes.
+	 */
 	record HalfFloat(int channels) implements ArrayCodec {
 		@Override
 		public byte[] pack(ByteBuffer frame, int width, int height) {

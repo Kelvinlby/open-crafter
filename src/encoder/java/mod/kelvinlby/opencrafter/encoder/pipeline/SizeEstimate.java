@@ -10,10 +10,16 @@ import java.io.IOException;
  * the highest rate measured on finished episodes (plus a margin).
  */
 final class SizeEstimate {
-	/** Upper-end bytes per pixel and frame, measured at 854×480: RGB (HEVC 4:4:4, QP 8), f16 flow, occlusion bits. */
+	/** Upper-end bytes per pixel and frame, measured at 854×480: RGB (HEVC 4:4:4, QP 8), f16 optical flow, occlusion bits. */
 	private static final double RGB_BYTES_PER_PIXEL = 0.35;
-	private static final double FLOW_BYTES_PER_PIXEL = 0.65;
+	private static final double OPTICAL_FLOW_BYTES_PER_PIXEL = 0.65;
 	private static final double OCCLUSION_BYTES_PER_PIXEL = 0.02;
+	/**
+	 * Not measured yet, guessed high: f16 depth is one smooth channel (sky compresses to nothing),
+	 * f16 scene flow three channels that are exactly 0 wherever nothing moves.
+	 */
+	private static final double DEPTH_BYTES_PER_PIXEL = 0.5;
+	private static final double SCENE_FLOW_BYTES_PER_PIXEL = 0.3;
 	/** Metadata (frames.jsonl.zst) and container overhead per frame. */
 	private static final double FRAME_OVERHEAD_BYTES = 2_000;
 	/** Recorded bytes per second of a session at its least dense (only used when a recording does not say how long it is). */
@@ -44,9 +50,11 @@ final class SizeEstimate {
 		for (String stream : config.streams) {
 			perFrame += pixels * switch (stream) {
 				case "rgb" -> RGB_BYTES_PER_PIXEL;
-				case "flow" -> FLOW_BYTES_PER_PIXEL;
+				case "optical_flow" -> OPTICAL_FLOW_BYTES_PER_PIXEL;
+				case "scene_flow" -> SCENE_FLOW_BYTES_PER_PIXEL;
+				case "depth" -> DEPTH_BYTES_PER_PIXEL;
 				case "flow_occluded" -> OCCLUSION_BYTES_PER_PIXEL;
-				default -> FLOW_BYTES_PER_PIXEL;
+				default -> OPTICAL_FLOW_BYTES_PER_PIXEL;
 			};
 		}
 		return perFrame * config.fps;

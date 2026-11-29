@@ -1,7 +1,7 @@
 # opencrafter
 
 Python backend client for [open-crafter](https://github.com/Kelvinlby/open-crafter), a Fabric mod
-for Minecraft that exposes the game to programs: vision streams (RGB, optical flow, ...) through
+for Minecraft that exposes the game to programs: vision streams (RGB, optical and scene flow, depth, ...) through
 shared memory, and input, inventory and status over a local socket.
 
 ```bash
@@ -14,9 +14,9 @@ pip install "opencrafter[flowviz]"     # + side-by-side RGB / flow-arrow preview
 from opencrafter import Client
 
 with Client() as c:                      # finds the running game by itself
-    c.vision.configure(streams=["rgb", "flow"], rate_mode="fixed_hz", fixed_hz=20)
+    c.vision.configure(streams=["rgb", "optical_flow"], rate_mode="fixed_hz", fixed_hz=20)
     frames = c.frames()
-    f = frames.wait_next(timeout=1)      # f["rgb"] (H,W,4) u8, f["flow"] (H,W,2) f32
+    f = frames.wait_next(timeout=1)      # f["rgb"] (H,W,4) u8, f["optical_flow"] (H,W,2) f32
     c.input.hold(["forward", "sprint"])
 ```
 

@@ -14,6 +14,8 @@ import java.util.List;
  * default); every worker gets the same copy inside its job.
  */
 public final class EncodeConfig {
+	/** Every vision stream the encoder can store. */
+	public static final List<String> STREAMS = List.of("rgb", "optical_flow", "scene_flow", "depth", "flow_occluded");
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
 	/** Captured frames per second of replay time. Ticks stay at the recorded rate whatever this is. */
@@ -26,10 +28,14 @@ public final class EncodeConfig {
 	/** Framebuffer size in pixels. */
 	public int width = 854;
 	public int height = 480;
-	/** Vision streams: {@code rgb}, {@code flow}, {@code flow_occluded}. */
+	/** Vision streams to capture, any of {@link #STREAMS}. */
 	public List<String> streams = new ArrayList<>(List.of("rgb"));
 	public Rgb rgb = new Rgb();
-	public Flow flow = new Flow();
+	/** {@code optical_flow}, in pixels; its {@code zstdLevel} also applies to {@code flow_occluded}. */
+	public OpticalFlow opticalFlow = new OpticalFlow();
+	/** {@code scene_flow}, in blocks (world pixels) or pixels (HUD pixels). */
+	public SceneFlow sceneFlow = new SceneFlow();
+	public Depth depth = new Depth();
 	/** Render a frame again (without advancing time) until the visible chunks are meshed, at most this often. 0 = off. */
 	public int chunkSettleFrames = 30;
 	/** Skip this much replay time after the player has loaded before capturing (seconds). */
@@ -67,16 +73,61 @@ public final class EncodeConfig {
 		public List<String> extraArgs = new ArrayList<>();
 	}
 
-	public static final class Flow {
-		/** {@code f16} (half floats), {@code f32} (exact) or {@code q16} (int16 fixed point, 1/{@link #q16Scale} px). */
+	/** A float vector stream (optical or scene flow). */
+	public abstract static class FloatStream {
+		/**
+		 * {@code f16} (half floats), {@code f32} (exact) or {@code q16} (int16 fixed point in steps of
+		 * 1/{@link #q16Scale} of the stream's unit, saturating at ±32767/{@link #q16Scale}).
+		 */
 		public String precision = "f16";
-		public double q16Scale = 16.0;
+		public double q16Scale;
+		public int zstdLevel = 3;
+	}
+
+	/** Pixels: q16 steps of 1/16 px, up to ±2048 px. */
+	public static final class OpticalFlow extends FloatStream {
+		public OpticalFlow() {
+			q16Scale = 16.0;
+		}
+	}
+
+	/** Blocks (and HUD pixels): q16 steps of 1/64, up to ±512. */
+	public static final class SceneFlow extends FloatStream {
+		public SceneFlow() {
+			q16Scale = 64.0;
+		}
+	}
+
+	/** The {@code depth} stream. Fixed point cannot hold its {@code +inf} (nothing rendered), so there is no {@code q16}. */
+	public static final class Depth {
+		/** {@code f16} (half floats: 11 significant bits, e.g. steps of 1/8 block at 128-256) or {@code f32} (exact). */
+		public String precision = "f16";
 		public int zstdLevel = 3;
 	}
 
 	public static EncodeConfig load(Path file) throws IOException {
 		EncodeConfig config = GSON.fromJson(Files.readString(file), EncodeConfig.class);
-		return config == null ? new EncodeConfig() : config;
+		return (config == null ? new EncodeConfig() : config).validated();
+	}
+
+	/** Fails early, before any worker starts, on settings no worker could encode. */
+	public EncodeConfig validated() {
+		for (String stream : streams) {
+			if (!STREAMS.contains(stream)) {
+				String hint = stream.equals("flow") ? " (renamed to optical_flow)" : "";
+				throw new IllegalArgumentException("Unknown vision stream " + stream + hint + "; known: " + STREAMS);
+			}
+		}
+		requirePrecision("opticalFlow", opticalFlow.precision, List.of("f16", "f32", "q16"));
+		requirePrecision("sceneFlow", sceneFlow.precision, List.of("f16", "f32", "q16"));
+		requirePrecision("depth", depth.precision, List.of("f16", "f32"));
+		return this;
+	}
+
+	private static void requirePrecision(String key, String precision, List<String> allowed) {
+		if (!allowed.contains(precision)) {
+			throw new IllegalArgumentException("Unknown " + key + ".precision " + precision + "; one of " + allowed);
+		}
 	}
 
 	public String toJson() {

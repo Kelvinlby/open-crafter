@@ -10,7 +10,7 @@ class SizeEstimateTest {
 	@Test
 	void initialRateCoversTheMeasuredWorstCase() {
 		EncodeConfig full = new EncodeConfig();
-		full.streams = java.util.List.of("rgb", "flow", "flow_occluded");
+		full.streams = java.util.List.of("rgb", "optical_flow", "flow_occluded");
 		double perFrame = SizeEstimate.initialBytesPerSecond(full) / full.fps;
 		assertTrue(perFrame >= 402_000, "measured episodes took up to 402 kB per frame, estimate " + perFrame);
 		full.maxSeconds = 60;

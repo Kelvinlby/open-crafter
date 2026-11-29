@@ -63,9 +63,11 @@ Any key left out keeps its default.
   "fps": 20,
   "tickPhase": 0.5,
   "width": 854, "height": 480,
-  "streams": ["rgb", "flow", "flow_occluded"],
+  "streams": ["rgb", "optical_flow", "flow_occluded"],
   "rgb": { "encoder": "auto", "quality": 8, "preset": "", "pixelFormat": "yuv444p10le", "file": "rgb.mkv", "extraArgs": [] },
-  "flow": { "precision": "f16", "q16Scale": 16, "zstdLevel": 3 },
+  "opticalFlow": { "precision": "f16", "q16Scale": 16, "zstdLevel": 3 },
+  "sceneFlow": { "precision": "f16", "q16Scale": 64, "zstdLevel": 3 },
+  "depth": { "precision": "f16", "zstdLevel": 3 },
   "chunkSettleFrames": 30,
   "startSeconds": 0, "maxSeconds": 0,
   "s2cDelayMillis": -1,
@@ -78,12 +80,14 @@ Any key left out keeps its default.
 | `fps` | captured frames per second of recording time; ticks always run at the recorded rate |
 | `tickPhase` | where each frame falls within its tick when `fps` is a multiple of 20 (0 = right after a tick) |
 | `width`, `height` | framebuffer size |
-| `streams` | open-crafter vision streams: `rgb`, `flow`, `flow_occluded` (see `docs/ops/vision.md`) |
+| `streams` | open-crafter vision streams (see `docs/ops/vision.md`): `rgb`, `optical_flow`, `scene_flow`, `depth`, `flow_occluded`; default `["rgb"]`. The old name `flow` is now `optical_flow` and is rejected |
 | `rgb.encoder` | `auto` (default): `hevc_nvenc` where the NVIDIA GPU can run it, else `libx265`; or any ffmpeg encoder: `libsvtav1`, `av1_nvenc`, `libaom-av1`, `ffv1` (lossless), ... |
 | `rgb.quality` | constant QP for NVENC, CRF otherwise (lower is better); ignored by lossless encoders |
 | `rgb.preset` | empty = per encoder (NVENC `p6`, x265 `fast`, SVT-AV1 `6`) |
 | `rgb.pixelFormat` | `yuv444p10le` (default); `yuv420p10le` for smaller files; `bgr0` with `ffv1` for bit-exact RGB |
-| `flow.precision` | `f16` (half floats, default), `f32` (exact), `q16` (int16 fixed point, 1/`q16Scale` px) |
+| `opticalFlow.precision` | `f16` (half floats, default), `f32` (exact), `q16` (int16 fixed point in steps of 1/`q16Scale` px, saturating at ±32767/`q16Scale`); its `zstdLevel` also applies to `flow_occluded` |
+| `sceneFlow.precision` | the same choices; `q16Scale` is per block here (and per pixel on the HUD), default 64: steps of 1/64, up to ±512 |
+| `depth.precision` | `f16` (default) or `f32`; no `q16`, since fixed point cannot hold `+inf` (see below) |
 | `chunkSettleFrames` | while chunk meshes are still being built, render the same instant again (uncaptured) up to this often; 0 = off |
 | `startSeconds`, `maxSeconds` | skip / limit captured recording time (0 = all) |
 | `s2cDelayMillis` | how long server packets take to reach the replayed client; -1 = the recording's ping |
@@ -106,8 +110,18 @@ edges. Measured on a real recording (854×480, 20 fps, against the bit-exact cap
 The video is full-range BT.709 and tagged so. Decode it with `Episode.rgb_frames()` or any decoder
 that honours the tags: one that assumes BT.601 limited range (a common default) gets 27 dB.
 
-Other streams: flow at `f16` about 4 MB/s (15× smaller than raw float32, half precision kept
-exactly), `q16` about 1.7 MB/s (36×, 1/16 px); occlusion 0.05 MB/s; metadata 2 KB/s.
+Other streams: optical flow at `f16` about 4 MB/s (15× smaller than raw float32, half precision
+kept exactly), `q16` about 1.7 MB/s (36×, 1/16 px); occlusion 0.05 MB/s; metadata 2 KB/s.
+Estimated, not yet measured on real episodes: depth at `f16` about 2 MB/s (one smooth channel,
+sky costs nothing), at `f32` about twice that; scene flow at `f16` under 1 MB/s (three channels,
+but exactly 0 wherever nothing moves). Depth and scene flow are opt-in.
+
+**Depth precision.** `f16` keeps 11 significant bits: the error is at most 1/2048 of the depth
+(steps of 1/1024 block at 1-2 blocks, 1/8 at 128-256, 1/4 at 256-512, 1/2 beyond). Far out that
+is comparable to what a 24-bit perspective depth buffer resolves at a near plane of 0.05; use `f32`
+when far geometry has to be exact. Both keep `+inf` (nothing rendered: sky, void) and `0.0` (HUD)
+bit-exactly: they are ordinary IEEE values and the delta coding works on bit patterns, mod 2^16 or
+2^32.
 
 ## What comes out
 
@@ -117,7 +131,7 @@ One folder per recording:
 |---|---|
 | `episode.json` | what was replayed (player, versions, translated from), the capture settings, stats, problems; written last, so its presence means the episode is complete |
 | `rgb.mkv` | the RGB video, one video frame per captured frame |
-| `flow.ocs`, `flow_occluded.ocs` | flow and its occlusion mask, one entry per captured frame (random access) |
+| `optical_flow.ocs`, `scene_flow.ocs`, `depth.ocs`, `flow_occluded.ocs` | the array streams that were captured, one entry per captured frame (random access); `flow_occluded` masks both flows |
 | `frames.jsonl.zst` | one JSON line per frame: open-crafter's frame meta (camera, ticks, `interactions`, ...), `sensors` (every non-visual sensor, e.g. `status`) and `replay` (below) |
 
 `replay` is what the recorded player did since the previous frame:
@@ -132,8 +146,10 @@ Python (`opencrafter.episode`, `pip install "opencrafter[episodes]"`):
 ```python
 from opencrafter.episode import Episode
 ep = Episode("datasets/2026-08-29_10-43-24_Noth1ngLeft-...")
-flow = ep.stream("flow")[42]          # (H, W, 2) float32, pixels
+flow = ep.stream("optical_flow")[42]  # (H, W, 2) float32, pixels
 occluded = ep.stream("flow_occluded")[42]
+scene = ep.stream("scene_flow")[42]   # (H, W, 3) float32, blocks (HUD: pixels), if captured
+depth = ep.stream("depth")[42]        # (H, W, 1) float32, blocks; inf = nothing rendered, 0 = HUD
 for meta in ep.frames():
     meta["replay"]["keys"], meta["camera"]
 for rgb in ep.rgb_frames():            # (H, W, 3) uint8, decoded with the stream's colour tags
@@ -143,6 +159,7 @@ for rgb in ep.rgb_frames():            # (H, W, 3) uint8, decoded with the strea
 To look at the flow, `python -m opencrafter.flowviz <episode> preview.mp4` writes a side-by-side
 video: the RGB on the left, and on the right the same frames with the flow drawn as half-transparent
 arrows on a 24 px grid, coloured by direction (`pip install "opencrafter[flowviz]"`, and ffmpeg).
+With a `depth` stream a third panel shows it on a log scale (black: nothing rendered, grey: HUD).
 
 ### `.ocs` array streams
 
@@ -150,7 +167,9 @@ arrows on a 24 px grid, coloured by direction (`pip install "opencrafter[flowviz
 `dtype`, `scale`), then per frame u32 length + one zstd frame, then an index: u64 offset per frame,
 u32 frame count, u64 index offset, `"OCSINDEX"` (all big-endian). Encodings: `f16-delta`,
 `q16-delta`, `f32-delta` (each channel a plane, each element minus its left neighbour as an
-integer bit pattern, then byte planes low to high) and `bits` (numpy `packbits` order).
+integer bit pattern, then byte planes low to high) and `bits` (numpy `packbits` order). `f16` and
+`f32` decode to float32 with infinities and signed zeros as stored; `q16` decodes to stored /
+`scale` (it saturates, so it is not used for depth).
 
 ## How a replay works
 

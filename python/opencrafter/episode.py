@@ -4,15 +4,21 @@ An episode folder holds:
 
 - ``episode.json``      what was replayed and how (written last: its presence means complete)
 - ``rgb.mkv``           the RGB video (decode with any video library, e.g. PyAV or imageio-ffmpeg)
-- ``flow.ocs``          optical flow, float pixels (+x right, +y down), one frame per captured frame
-- ``flow_occluded.ocs`` occlusion mask of the flow (True = ignore that pixel's flow)
+- ``optical_flow.ocs``  optical flow, float pixels (+x right, +y down), on the previous frame's grid
+- ``scene_flow.ocs``    scene flow on the same grid: the surface point's own 3D motion in blocks, in
+                        the previous camera's axes (x right, y down, z forward; still terrain = 0);
+                        HUD pixels hold (dx, dy, 0) in pixels
+- ``depth.ocs``         planar view depth of this frame in blocks (``inf`` = nothing rendered, e.g.
+                        sky; ``0`` = HUD)
+- ``flow_occluded.ocs`` occlusion mask of both flows (True = ignore that pixel's flow)
 - ``frames.jsonl.zst``  one JSON object per frame: camera, ticks, sensors, the recorded client's
                         input since the previous frame (``replay``), interaction events, ...
 
-``.ocs`` streams are random access::
+Only the streams the episode was encoded with are there. ``.ocs`` streams are random access::
 
     ep = Episode("datasets/2026-08-29_10-43-24_Noth1ngLeft-...")
-    flow = ep.stream("flow")[42]        # (H, W, 2) float32
+    flow = ep.stream("optical_flow")[42]  # (H, W, 2) float32
+    depth = ep.stream("depth")[42]        # (H, W, 1) float32
     for meta in ep.frames():
         meta["replay"]["keys"]
 """
@@ -40,7 +46,10 @@ def _zstd():
 
 
 class ArrayStream:
-    """One ``.ocs`` stream: ``len(stream)`` frames, ``stream[i]`` decodes frame i to numpy."""
+    """One ``.ocs`` stream: ``len(stream)`` frames, ``stream[i]`` decodes frame i to numpy.
+
+    Float encodings decode to float32 (``inf`` and ``0`` exactly as stored), ``bits`` to bool.
+    """
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -111,7 +120,7 @@ class Episode:
         return self.info["config"]["fps"]
 
     def stream(self, name: str) -> ArrayStream:
-        """``flow`` or ``flow_occluded``."""
+        """``optical_flow``, ``scene_flow``, ``depth`` or ``flow_occluded`` (as encoded)."""
         return ArrayStream(self.path / f"{name}.ocs")
 
     def frames(self) -> Iterator[dict]:

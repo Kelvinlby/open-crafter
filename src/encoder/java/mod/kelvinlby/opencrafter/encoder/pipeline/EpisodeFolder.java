@@ -17,7 +17,9 @@ enum EpisodeFolder {
 	/** Something that is not an episode: never deleted. */
 	FOREIGN;
 
-	private static final Set<String> EPISODE_FILES = Set.of("episode.json.tmp", "ffmpeg.log", "flow.ocs", "flow_occluded.ocs", "frames.jsonl.zst");
+	/** {@code flow.ocs}: what {@code optical_flow.ocs} was called before, so unfinished older episodes are still cleaned up. */
+	private static final Set<String> EPISODE_FILES = Set.of("episode.json.tmp", "ffmpeg.log", "optical_flow.ocs", "scene_flow.ocs",
+		"depth.ocs", "flow_occluded.ocs", "flow.ocs", "frames.jsonl.zst");
 
 	static EpisodeFolder of(Path dir, EncodeConfig config) throws IOException {
 		if (!Files.exists(dir)) {
