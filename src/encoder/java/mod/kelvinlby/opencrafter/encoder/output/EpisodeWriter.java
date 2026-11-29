@@ -23,10 +23,11 @@ import java.util.concurrent.Future;
 /**
  * Writes one episode's frames on its own thread, so encoding overlaps rendering. The render thread
  * hands over frames through a short queue and waits only when the writer falls behind. Array
- * streams (flow) are packed and compressed on a small pool, several frames at once, and written
- * in frame order: one thread alone cannot keep up with the renderer.
+ * streams (flow, depth) are packed and compressed on a small pool, several frames at once, and
+ * written in frame order: one thread alone cannot keep up with the renderer.
  *
- * <p>Files: {@code rgb.mkv} (or as configured), {@code flow.ocs}, {@code flow_occluded.ocs},
+ * <p>Files: {@code rgb.mkv} (or as configured), one {@code <stream>.ocs} per array stream
+ * ({@code optical_flow}, {@code scene_flow}, {@code depth}, {@code flow_occluded}),
  * {@code frames.jsonl.zst} (one line of metadata per frame, in frame order).
  */
 public final class EpisodeWriter implements AutoCloseable {
@@ -200,12 +201,21 @@ public final class EpisodeWriter implements AutoCloseable {
 	private AutoCloseable openWriter(String stream) throws IOException {
 		return switch (stream) {
 			case "rgb" -> new RgbVideoWriter(dir, config);
-			case "flow" -> new ArrayStreamWriter(dir.resolve("flow.ocs"), "flow", config.width, config.height,
-				ArrayCodec.forFlow(config.flow.precision, config.flow.q16Scale), config.flow.zstdLevel);
-			case "flow_occluded" -> new ArrayStreamWriter(dir.resolve("flow_occluded.ocs"), "flow_occluded", config.width, config.height,
-				new ArrayCodec.Bits(), config.flow.zstdLevel);
+			case "optical_flow" -> arrayWriter(stream, vectorCodec(config.opticalFlow, 2), config.opticalFlow.zstdLevel);
+			case "scene_flow" -> arrayWriter(stream, vectorCodec(config.sceneFlow, 3), config.sceneFlow.zstdLevel);
+			case "depth" -> arrayWriter(stream, ArrayCodec.forDepth(config.depth.precision), config.depth.zstdLevel);
+			case "flow_occluded" -> arrayWriter(stream, new ArrayCodec.Bits(), config.opticalFlow.zstdLevel);
 			default -> throw new IOException("Unknown vision stream " + stream);
 		};
+	}
+
+	/** {@code <stream>.ocs} in the episode folder. */
+	private ArrayStreamWriter arrayWriter(String stream, ArrayCodec codec, int zstdLevel) throws IOException {
+		return new ArrayStreamWriter(dir.resolve(stream + ".ocs"), stream, config.width, config.height, codec, zstdLevel);
+	}
+
+	private static ArrayCodec vectorCodec(EncodeConfig.FloatStream settings, int channels) {
+		return ArrayCodec.forVectors(settings.precision, channels, settings.q16Scale);
 	}
 
 	private void giveBack(String stream, ByteBuffer buffer) {

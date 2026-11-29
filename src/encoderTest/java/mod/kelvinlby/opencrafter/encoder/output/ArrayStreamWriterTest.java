@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -31,11 +32,37 @@ class ArrayStreamWriterTest {
 				writer.write(maskFrame(f));
 			}
 		}
+		writeDepthStream(dir.resolve("depth-f16.ocs"), ArrayCodec.forDepth("f16"));
+		writeDepthStream(dir.resolve("depth-f32.ocs"), ArrayCodec.forDepth("f32"));
 		for (int f = 0; f < FRAMES; f++) {
 			Files.write(dir.resolve("flow-" + f + ".f32"), toBytes(flowFrame(f)));
 			Files.write(dir.resolve("mask-" + f + ".u8"), toBytes(maskFrame(f)));
+			Files.write(dir.resolve("depth-" + f + ".f32"), toBytes(depthFrame(f)));
 		}
 		assertTrue(Files.size(dir.resolve("f32.ocs")) > 0);
+	}
+
+	@Test
+	void depthKeepsInfinityAndZeroExactly() {
+		ByteBuffer frame = depthFrame(0);
+		int n = WIDTH * HEIGHT;
+		FloatPlaneReader f32 = new FloatPlaneReader(ArrayCodec.forDepth("f32").pack(frame.duplicate(), WIDTH, HEIGHT), n);
+		byte[] f16 = ArrayCodec.forDepth("f16").pack(frame.duplicate(), WIDTH, HEIGHT);
+		for (int i = 0; i < n; i++) {
+			float depth = frame.getFloat(i * 4);
+			assertEquals(depth, f32.value(0, i, WIDTH));
+			float half = Float.float16ToFloat(halfValue(f16, i, n));
+			if (Float.isInfinite(depth) || depth == 0.0f) {
+				assertEquals(depth, half);
+			} else {
+				assertEquals(depth, half, depth / 2048);
+			}
+		}
+	}
+
+	@Test
+	void depthHasNoFixedPoint() {
+		assertThrows(IllegalArgumentException.class, () -> ArrayCodec.forDepth("q16"));
 	}
 
 	@Test
@@ -96,6 +123,42 @@ class ArrayStreamWriterTest {
 			}
 		}
 		return buffer.flip();
+	}
+
+	private static void writeDepthStream(Path file, ArrayCodec codec) throws IOException {
+		try (ArrayStreamWriter writer = new ArrayStreamWriter(file, "depth", WIDTH, HEIGHT, codec, 3)) {
+			for (int f = 0; f < FRAMES; f++) {
+				writer.write(depthFrame(f));
+			}
+		}
+	}
+
+	/** Sky (+inf) in the top rows, a HUD box (0.0) in a corner, ground from 0.05 to 1000 blocks in between. */
+	static ByteBuffer depthFrame(int frame) {
+		ByteBuffer buffer = ByteBuffer.allocate(WIDTH * HEIGHT * 4).order(ByteOrder.LITTLE_ENDIAN);
+		for (int y = 0; y < HEIGHT; y++) {
+			for (int x = 0; x < WIDTH; x++) {
+				float depth;
+				if (y < 3 && x > frame) {
+					depth = Float.POSITIVE_INFINITY;
+				} else if (y > HEIGHT - 3 && x < 8) {
+					depth = 0.0f;
+				} else {
+					depth = (float) (0.05 * Math.pow(20_000, (double) (x + y * WIDTH) / (WIDTH * HEIGHT)) + frame * 0.37);
+				}
+				buffer.putFloat(depth);
+			}
+		}
+		return buffer.flip();
+	}
+
+	/** Undoes the f16 one-channel planar/delta/shuffle layout for one element. */
+	private static short halfValue(byte[] packed, int index, int n) {
+		short sum = 0;
+		for (int i = index - index % WIDTH; i <= index; i++) {
+			sum += (short) ((packed[i] & 0xFF) | (packed[n + i] & 0xFF) << 8);
+		}
+		return sum;
 	}
 
 	static ByteBuffer maskFrame(int frame) {

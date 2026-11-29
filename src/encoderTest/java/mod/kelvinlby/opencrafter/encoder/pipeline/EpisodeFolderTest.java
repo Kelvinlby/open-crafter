@@ -19,7 +19,7 @@ class EpisodeFolderTest {
 
 		Path unfinished = Files.createDirectories(root.resolve("unfinished"));
 		Files.writeString(unfinished.resolve("rgb.mkv"), "x");
-		Files.writeString(unfinished.resolve("flow.ocs"), "x");
+		Files.writeString(unfinished.resolve("optical_flow.ocs"), "x");
 		Files.writeString(unfinished.resolve("episode.json.tmp"), "x");
 		assertEquals(EpisodeFolder.UNFINISHED, EpisodeFolder.of(unfinished, config));
 		assertEquals(EpisodeFolder.UNFINISHED, EpisodeFolder.of(Files.createDirectories(root.resolve("empty")), config));
