@@ -105,7 +105,7 @@ class ArrayStreamWriterTest {
 	}
 
 	private static void writeStream(Path file, ArrayCodec codec) throws IOException {
-		try (ArrayStreamWriter writer = new ArrayStreamWriter(file, "flow", WIDTH, HEIGHT, codec, 3)) {
+		try (ArrayStreamWriter writer = new ArrayStreamWriter(file, "optical_flow", WIDTH, HEIGHT, codec, 3)) {
 			for (int f = 0; f < FRAMES; f++) {
 				writer.write(flowFrame(f));
 			}

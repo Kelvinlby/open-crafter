@@ -103,7 +103,7 @@ def check_frame(client: Client, width: int, height: int, index: int) -> None:
     assert frame is not None, "no frame arrived"
     assert frame.index == index, frame
     assert frame.meta == {"index": index, "size": [width, height]}, frame.meta
-    rgb, flow, occluded = frame["rgb"], frame["flow"], frame["flow_occluded"]
+    rgb, flow, occluded = frame["rgb"], frame["optical_flow"], frame["flow_occluded"]
     assert rgb.shape == (height, width, 4) and rgb.dtype == np.uint8
     assert flow.shape == (height, width, 2) and flow.dtype == np.float32
     assert occluded.shape == (height, width, 1)

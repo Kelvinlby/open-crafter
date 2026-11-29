@@ -56,7 +56,7 @@ Requesting only `depth` (no flow stream) skips the flow passes and the moving-ob
 
 | Arg | Type | Meaning |
 |---|---|---|
-| `streams` | list of str, optional | Streams to publish, e.g. `["rgb", "flow"]`; `[]` stops capture |
+| `streams` | list of str, optional | Streams to publish, e.g. `["rgb", "optical_flow"]`; `[]` stops capture |
 | `rate_mode` | str, optional | `fixed_hz` (default, 20 Hz): first rendered frame at or after each period boundary, independent of TPS; `tick`: first rendered frame after each client tick (follows TPS); `max_fps`: every rendered frame |
 | `fixed_hz` | number, optional | Rate for `fixed_hz` (default 20), clamped to [0.1, 1000] |
 

@@ -117,8 +117,7 @@ sky costs nothing), at `f32` about twice that; scene flow at `f16` under 1 MB/s 
 but exactly 0 wherever nothing moves). Depth and scene flow are opt-in.
 
 **Depth precision.** `f16` keeps 11 significant bits: the error is at most 1/2048 of the depth
-(steps of 1/1024 block at 1-2 blocks, 1/8 at 128-256, 1/4 at 256-512, 1/2 beyond). Far out that
-is comparable to what a 24-bit perspective depth buffer resolves at a near plane of 0.05; use `f32`
+(steps of 1/1024 block at 1-2 blocks, 1/8 at 128-256, 1/4 at 256-512, 1/2 beyond); use `f32`
 when far geometry has to be exact. Both keep `+inf` (nothing rendered: sky, void) and `0.0` (HUD)
 bit-exactly: they are ordinary IEEE values and the delta coding works on bit patterns, mod 2^16 or
 2^32.
