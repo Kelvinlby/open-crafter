@@ -17,7 +17,9 @@ import mod.kelvinlby.opencrafter.encoder.pipeline.EncodeConfig;
 import mod.kelvinlby.opencrafter.encoder.pipeline.Job;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.DeathScreen;
 import net.minecraft.client.gui.screens.GenericMessageScreen;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientHandshakePacketListenerImpl;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.LevelLoadTracker;
@@ -389,7 +391,16 @@ public final class ReplaySession {
 
 	private boolean clientLoaded() {
 		ClientPacketListener listener = minecraft.getConnection();
-		return minecraft.player != null && listener != null && listener.hasClientLoaded() && minecraft.gui.screen() == null;
+		return minecraft.player != null && listener != null && listener.hasClientLoaded() && noLoadingScreen();
+	}
+
+	/**
+	 * Nothing covers the world any more. A death screen counts as loaded: a player who joins dead
+	 * sees it until the recorded respawn, which is replayed while playing.
+	 */
+	private boolean noLoadingScreen() {
+		Screen screen = minecraft.gui.screen();
+		return screen == null || screen instanceof DeathScreen;
 	}
 
 	/** From now on every frame falls at the configured point within its tick (exactly, when fps is a multiple of 20). */
