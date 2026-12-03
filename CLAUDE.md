@@ -25,6 +25,10 @@ open-crafter is a Minecraft mod for the **Fabric** loader, targeting **Minecraft
   `xvfb-run` alone is not enough on a Wayland desktop: Minecraft creates its window through SDL, which picks Wayland. Use
   `env -u WAYLAND_DISPLAY SDL_VIDEO_DRIVER=x11 xvfb-run -a -s "-screen 0 854x480x24" ./gradlew runClient` and check the log says `Created window using SDL video driver: x11`.
 
+## Remote machine (`ssh reed`)
+
+- All operations on `ssh reed` go through reed's local proxy at `127.0.0.1:7897`, for any traffic (HTTP(S), git, Gradle/Maven, pip, downloads, everything). E.g. set `http_proxy`, `https_proxy` and `all_proxy` to `http://127.0.0.1:7897` (and the matching JVM/Gradle proxy properties) in every command run there.
+
 ## Code style and structure
 
 - Keep the codebase well organized, clean and neat.
