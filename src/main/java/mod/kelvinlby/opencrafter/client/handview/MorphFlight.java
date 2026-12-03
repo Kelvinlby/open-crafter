@@ -36,6 +36,8 @@ final class MorphFlight {
 	private final Travel travel = new Travel();
 	private Phase phase = Phase.TRAVEL;
 	private boolean cutShort;
+	/** How far along the eye first saw where it really is; NaN until then (see {@code LaunchDepth}). */
+	private float releasedAt = Float.NaN;
 	private @Nullable Settling settling;
 
 	MorphFlight(BlockMorph.Target target, ItemStackRenderState model, InteractionHand hand, Matrix4fc from, double now, double durationTicks) {
@@ -74,6 +76,18 @@ final class MorphFlight {
 		if (settling != null) {
 			settling.noteRecorded();
 		}
+	}
+
+	/** The eye sees where it really is, {@code weight} of the way along: from now on nearer blocks may hide it. */
+	void release(float weight) {
+		if (Float.isNaN(releasedAt)) {
+			releasedAt = weight;
+		}
+	}
+
+	/** How far along it was released, NaN while it is not. */
+	float releasedAt() {
+		return releasedAt;
 	}
 
 	/** It went out of view on its way: it lands at the next tick instead of travelling on. */

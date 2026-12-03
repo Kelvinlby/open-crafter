@@ -19,6 +19,8 @@ import net.minecraft.world.entity.player.PlayerSkin;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.block.state.BlockState;
+import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
 import org.jspecify.annotations.Nullable;
 
 import java.util.function.DoubleBinaryOperator;
@@ -33,6 +35,8 @@ public final class HandViewHooks {
 	private static float partialTicks;
 	/** The hand pass's frame as it began. */
 	private static final HandFrame handFrame = new HandFrame();
+	/** The view bobbing of the level being drawn, in camera space. */
+	private static final Matrix4f worldBob = new Matrix4f();
 
 	private HandViewHooks() {
 	}
@@ -105,11 +109,16 @@ public final class HandViewHooks {
 		view.flights.noteHandPose(hand, handFrame, pose);
 	}
 
+	/** The view bobbing the level is about to be drawn with (render thread). */
+	public static void noteWorldBob(Matrix4fc bob) {
+		worldBob.set(bob);
+	}
+
 	/** Inside the level's feature submission: draws the blocks flying from the hand, in first person. */
 	public static void submitWorld(SubmitNodeCollector collector, CameraRenderState camera) {
 		Minecraft minecraft = Minecraft.getInstance();
 		if (active() != null && minecraft.level != null && minecraft.options.getCameraType().isFirstPerson()) {
-			view.flights.submit(collector, camera.pos, minecraft.level, camera.cameraEntityPartialTicks);
+			view.flights.submit(collector, camera.pos, minecraft.level, worldBob, camera.cameraEntityPartialTicks);
 		}
 	}
 

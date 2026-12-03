@@ -79,7 +79,8 @@ neutral swing, so it never looks like an action.
   middle and eases back when you stop, a copy of a 3D block item flies from the hand and turns
   into the placed block (its place, size, shape and facing; one flight per placement, so fast
   placing has several in the air), which is drawn once it arrives; the flight is drawn with the
-  world, so shader packs shade it and nearer blocks hide it, while a flat one (torch, rail,
+  world, so shader packs shade it, and it leaves the hand in front of everything (even with the
+  hand against a wall) and is hidden by nearer blocks once it is out in the open, while a flat one (torch, rail,
   flower) swings to 5 % and back, using an entity or block
   shakes the hand until released), old animations, swing hand, swing duration
 - Main Hand / Off Hand / Arm: scale, position and rotation per axis

@@ -38,7 +38,9 @@ bool wasVisible() {
         return false;
     }
     float visibleDistance = -vision_unproject(PREV_INV_PROJ, vision_pixelToNdc(gl_FragCoord.xy), depth).z;
-    return abs(visibleDistance + prevPosition.z) <= 0.01 + 0.005 * visibleDistance;
+    // Never more than 2 % of the distance: a surface right in front of the eye (a flight leaving
+    // the hand) is only centimetres deep, and its back faces must not pass for its front
+    return abs(visibleDistance + prevPosition.z) <= min(0.01 + 0.005 * visibleDistance, 0.02 * visibleDistance);
 }
 
 bool isOccludedAt(vec2 pixel, float distance) {

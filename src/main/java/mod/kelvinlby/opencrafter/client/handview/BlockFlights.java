@@ -13,6 +13,7 @@ import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -80,12 +81,13 @@ final class BlockFlights {
 		handPoseTicks[hand.ordinal()] = ticks;
 	}
 
-	/** Submits every flight; call inside the level's feature submission. */
-	void submit(SubmitNodeCollector collector, Vec3 camera, ClientLevel level, float partialTicks) {
+	/** Submits every flight; call inside the level's feature submission. {@code bob}: the level's view bobbing. */
+	void submit(SubmitNodeCollector collector, Vec3 camera, ClientLevel level, Matrix4fc bob, float partialTicks) {
 		double now = ticks + partialTicks;
+		FlightRenderer.View view = new FlightRenderer.View(camera, bob, level);
 		for (MorphFlight flight : flights) {
 			if (!flight.done()) {
-				submitTracked(flight, collector, camera, level, now);
+				submitTracked(flight, collector, view, now);
 			}
 		}
 	}
@@ -94,13 +96,13 @@ final class BlockFlights {
 	 * Submits one flight as an object of its own for the vision sensor's flow; once settled on its
 	 * block it hands its pixels over to the block. A flight out of view on its way is cut short.
 	 */
-	private static void submitTracked(MorphFlight flight, SubmitNodeCollector collector, Vec3 camera, ClientLevel level, double now) {
+	private static void submitTracked(MorphFlight flight, SubmitNodeCollector collector, FlightRenderer.View view, double now) {
 		boolean settled = flight.settledThisFrame(now);
 		boolean recorded = VisionHooks.beginWorldObject(flight, settled);
 		try {
 			float weight = flight.weight(now);
 			boolean mustBeSeen = flight.travelling() && weight < 1;
-			if (!FlightRenderer.submit(flight, weight, mustBeSeen, collector, camera, level)) {
+			if (!FlightRenderer.submit(flight, weight, mustBeSeen, collector, view)) {
 				flight.cutShort();
 			} else if (recorded && settled) {
 				flight.noteSettledRecorded();

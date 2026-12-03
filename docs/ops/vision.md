@@ -175,7 +175,7 @@ float precision of the depth buffer.
 | Entities incl. animated limbs, armor, held items, name tags, block entities (chests, signs, pistons), falling blocks, item entities | exact per triangle (vertex-to-vertex correspondence of the recorded meshes) |
 | First-person hand and held item | exact (own projection) |
 | Contact effects' temporary block models (a broken block shrinking, a door or lever swinging), hit entities pushed (`docs/ops/contact-effects.md`) | exact per triangle; a swing hands its pixels over to the real block when it ends |
-| Hand View's placed block flying from the hand into the world | exact per triangle from its first frame (drawn with the world; the held item it leaves becomes occluded), and once on its block its pixels follow the block (the flight stays on the block until a captured frame saw it there) |
+| Hand View's placed block flying from the hand into the world | exact per triangle from its first frame (drawn with the world; the held item it leaves becomes occluded; while it leaves the hand it is drawn shrunk toward the eye, so its depth and scene flow are those of that nearer copy; verified in game: warping by the flow cuts the RGB error from 20–46 to 4–7, and scene flow reprojects onto the optical flow within 0.04 px at p95), and once on its block its pixels follow the block (the flight stays on the block until a captured frame saw it there) |
 | Quad particles (smoke, flame, cloud, ...) | exact per quad, if the particle wrote depth; translucent particles without depth writes show the surface behind them |
 | Mined/placed/changed blocks | old surface becomes occluded (depth no longer matches) |
 | HUD, menus, chat that stay put | flow 0, occluded 0 |
