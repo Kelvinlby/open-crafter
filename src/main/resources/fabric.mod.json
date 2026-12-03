@@ -59,6 +59,14 @@
 		{
 			"config": "open-crafter.contact.mixins.json",
 			"environment": "client"
+		},
+		{
+			"config": "open-crafter.fov.mixins.json",
+			"environment": "client"
+		},
+		{
+			"config": "open-crafter.fullbright.mixins.json",
+			"environment": "client"
 		}
 	],
 	"depends": {

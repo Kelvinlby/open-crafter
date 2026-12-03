@@ -1,6 +1,7 @@
 package mod.kelvinlby.opencrafter.client.status;
 
 import com.mojang.blaze3d.platform.Window;
+import mod.kelvinlby.opencrafter.client.fullbright.FullBrightHooks;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.player.LocalPlayer;
@@ -128,6 +129,9 @@ final class StatusReader {
 	private static Map<String, Object> effects(LocalPlayer player) {
 		Map<String, Object> result = new HashMap<>();
 		for (MobEffectInstance effect : player.getActiveEffects()) {
+			if (FullBrightHooks.isOwnEffect(effect)) {
+				continue;
+			}
 			result.put(effect.getEffect().getRegisteredName(), effect(effect));
 		}
 		return result;

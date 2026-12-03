@@ -58,7 +58,7 @@ token=...)`, `OPENCRAFTER_ENDPOINT` / `OPENCRAFTER_TOKEN` / `OPENCRAFTER_INSTANC
 `/opencrafter` (or Mod Menu's configure button) opens the settings screen, built with
 [YetAnotherConfigLib](https://modrinth.com/mod/yacl), which ships inside the jar (a newer
 standalone copy wins). Tabs: **Hand View**, **Inventory View**, **Gaze**, **Contact Effects**,
-**Vision** (push rate), **Input** (hold limits) and **Transport** (endpoint, token). Everything is
+**Render** (custom FOV, full bright), **Vision** (push rate), **Input** (hold limits) and **Transport** (endpoint, token). Everything is
 persisted in `config/open-crafter.json`.
 
 **Hand View** (off until its *Enabled* toggle is on; purely visual) ports Singularity's Hand View
@@ -98,6 +98,20 @@ server-side rotations and actions off the crosshair. See [gaze](docs/ops/gaze.md
 **Contact Effects** (purely visual) show each action's consequence at its contact point: break
 cracks, broken blocks shrinking into the item they dropped, doors, trapdoors, fence gates, levers
 and buttons swinging into their new state, hit entities pushed back. See [contact effects](docs/ops/contact-effects.md).
+
+**Render** (purely visual) ports Singularity's Custom FOV and Full Bright modules, both off by
+default. *Custom FOV* draws the world with a fixed field of view (1–179°) instead of the game's
+own (which sprinting, effects and water change); *Hand Fix* (on by default) keeps vanilla's field
+of view for hands, held items and the fire overlay. *Full Bright* has a mode per dimension:
+*Gamma* draws every light level as full light (the lightmap is cleared to white; with a shader
+pack, which ignores the lightmap, it raises block light to full instead), *Potion* keeps a
+client-side Night Vision effect on the player (left out of the status sensor; a Night Vision from
+the server is never touched), *Luminance* raises block or sky light to a minimum level for blocks
+and entities (chunks are rebuilt when it changes; vanilla's and Sodium's meshers).
+
+Both run alongside Singularity's modules of the same name. Open Crafter's FOV is applied first, so
+Singularity's Custom FOV and Zoom still come on top of it; both Full Brights stack (the brighter
+wins), and Open Crafter only renews or removes the Night Vision effect it added itself.
 
 ## Documentation
 

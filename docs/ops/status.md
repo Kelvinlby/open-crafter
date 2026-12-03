@@ -48,6 +48,8 @@ Python: `opencrafter.status.Status(client).read()`.
 }
 ```
 
+- `effects` leaves out the client-side Night Vision that Full Bright's *Potion* mode puts on the
+  player (it is not on the server); one from the server, or added by another mod, is listed.
 - `position` is the player's position after the last client tick (20 Hz), not the
   interpolated render position; the vision frame meta `camera` has the rendered one.
 - `yaw` is wrapped to [-180, 180) (0 = south, 90 = west, like F3); `yaw_raw` is the unwrapped

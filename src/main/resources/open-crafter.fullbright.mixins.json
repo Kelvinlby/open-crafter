@@ -1,0 +1,17 @@
+{
+	"required": true,
+	"package": "mod.kelvinlby.opencrafter.mixin.fullbright",
+	"compatibilityLevel": "JAVA_25",
+	"client": [
+		"EntityRendererFullBrightMixin",
+		"LightCoordsFullBrightMixin",
+		"LightmapFullBrightMixin",
+		"SodiumLightDataFullBrightMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	},
+	"overwrites": {
+		"requireAnnotations": true
+	}
+}

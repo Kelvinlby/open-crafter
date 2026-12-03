@@ -12,6 +12,8 @@ import mod.kelvinlby.opencrafter.client.config.SettingsCommand;
 import mod.kelvinlby.opencrafter.client.config.SettingsScreen;
 import mod.kelvinlby.opencrafter.client.gaze.GazeModule;
 import mod.kelvinlby.opencrafter.client.contact.ContactEffectsModule;
+import mod.kelvinlby.opencrafter.client.fov.CustomFovModule;
+import mod.kelvinlby.opencrafter.client.fullbright.FullBrightModule;
 import mod.kelvinlby.opencrafter.client.handview.HandViewModule;
 import mod.kelvinlby.opencrafter.client.input.InputModule;
 import mod.kelvinlby.opencrafter.client.interaction.InteractionModule;
@@ -48,7 +50,9 @@ public final class OpenCrafterClient implements ClientModInitializer {
 		new HandViewModule(),
 		new InventoryViewModule(),
 		new GazeModule(),
-		new ContactEffectsModule()
+		new ContactEffectsModule(),
+		new CustomFovModule(),
+		new FullBrightModule()
 	);
 
 	@Override

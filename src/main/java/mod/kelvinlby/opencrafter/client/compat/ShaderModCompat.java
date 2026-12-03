@@ -1,4 +1,4 @@
-package mod.kelvinlby.opencrafter.client.vision.compat;
+package mod.kelvinlby.opencrafter.client.compat;
 
 import net.fabricmc.loader.api.FabricLoader;
 

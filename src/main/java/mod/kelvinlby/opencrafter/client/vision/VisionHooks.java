@@ -5,7 +5,7 @@ import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import mod.kelvinlby.opencrafter.client.vision.capture.VisionCapture;
-import mod.kelvinlby.opencrafter.client.vision.compat.ShaderModCompat;
+import mod.kelvinlby.opencrafter.client.compat.ShaderModCompat;
 import mod.kelvinlby.opencrafter.client.vision.flow.FlowRenderer;
 import mod.kelvinlby.opencrafter.client.vision.hud.GuiMaskDraw;
 import mod.kelvinlby.opencrafter.client.vision.record.MotionRecorder;

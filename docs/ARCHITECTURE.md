@@ -34,6 +34,9 @@ Feature areas are `ModModule`s, installed by `client.OpenCrafterClient` with a `
 | Inventory View (backpack fly-in / fly-out, hidden tooltips) | `client.inventoryview` (pure math in `client.inventoryview.anim`) | `open-crafter.inventoryview.mixins.json` |
 | Gaze (render-only camera turn) | `client.gaze` (pure math in `client.gaze.anim`) | `open-crafter.gaze.mixins.json` |
 | Contact effects (cracks, break shrink, hinge swing, hit push) | `client.contact` (pure math in `client.contact.anim`) | `open-crafter.contact.mixins.json` |
+| Custom FOV | `client.fov` | `open-crafter.fov.mixins.json` |
+| Full Bright (Gamma, Potion, Luminance per dimension) | `client.fullbright` | `open-crafter.fullbright.mixins.json` |
+| Shader mod detection (shared) | `client.compat` | – |
 | Settings screen | `client.config` | – |
 
 Settings live in `core.config` (`ConfigStore`, one POJO per area). The settings screen edits a

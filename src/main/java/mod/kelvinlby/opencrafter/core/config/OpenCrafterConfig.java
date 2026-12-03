@@ -12,4 +12,6 @@ public final class OpenCrafterConfig {
 	public InteractionConfig interaction = new InteractionConfig();
 	public GazeConfig gaze = new GazeConfig();
 	public ContactEffectsConfig contactEffects = new ContactEffectsConfig();
+	public CustomFovConfig customFov = new CustomFovConfig();
+	public FullBrightConfig fullBright = new FullBrightConfig();
 }
