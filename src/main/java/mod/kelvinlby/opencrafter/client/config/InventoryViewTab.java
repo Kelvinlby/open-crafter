@@ -8,7 +8,7 @@ import mod.kelvinlby.opencrafter.core.config.InventoryViewConfig;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-/** Inventory screen animations. */
+/** Inventory screen animations and tooltips. */
 final class InventoryViewTab {
 	private static final InventoryViewConfig DEFAULTS = new InventoryViewConfig();
 
@@ -19,6 +19,7 @@ final class InventoryViewTab {
 		return ConfigCategory.createBuilder()
 			.name(Texts.name("inventory_view"))
 			.tooltip(Texts.description("inventory_view"))
+			.option(Options.bool("inventory_view.hide_tooltips", DEFAULTS.hideTooltips, () -> draft.hideTooltips, value -> draft.hideTooltips = value))
 			.group(backpack(draft))
 			.build();
 	}

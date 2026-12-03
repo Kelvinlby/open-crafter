@@ -32,7 +32,7 @@ abstract class ScreenFlightMixin {
 	@WrapOperation(method = "extractRenderStateWithTooltipAndSubtitles", at = @At(value = "INVOKE",
 		target = "Lnet/minecraft/client/gui/GuiGraphicsExtractor;extractDeferredElements(IIF)V"))
 	private void openCrafter$drawDeferredMoved(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTicks, Operation<Void> original) {
-		InventoryViewHooks.drawMoved((Screen) (Object) this, graphics, mouseX, mouseY, partialTicks,
+		InventoryViewHooks.drawDeferred((Screen) (Object) this, graphics, mouseX, mouseY, partialTicks,
 			(g, x, y, partial) -> original.call(g, x, y, partial));
 	}
 

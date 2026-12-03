@@ -17,6 +17,9 @@ import java.util.Optional;
  */
 public final class InventoryViewHooks {
 	private static @Nullable BackpackFlight flight;
+	private static @Nullable TooltipHiding tooltipHiding;
+	/** The screen whose deferred elements (tooltip, hover effects) are being drawn, while they are. */
+	private static @Nullable Screen deferredScreen;
 	/** The screen before each running setScreen call; it re-enters itself while closing a container. */
 	private static final Deque<Optional<Screen>> screensBeforeChange = new ArrayDeque<>();
 	/** The offset of the screen being drawn, while it is drawn. */
@@ -25,8 +28,9 @@ public final class InventoryViewHooks {
 	private InventoryViewHooks() {
 	}
 
-	static void install(BackpackFlight backpackFlight) {
+	static void install(BackpackFlight backpackFlight, TooltipHiding hiding) {
 		flight = backpackFlight;
+		tooltipHiding = hiding;
 	}
 
 	/** One of vanilla's screen drawing steps (background, contents, deferred tooltips), as the mixin hands it over. */
@@ -78,6 +82,21 @@ public final class InventoryViewHooks {
 		}
 	}
 
+	/** Draws a screen's deferred elements (its tooltip among them) moved like the rest of it. */
+	public static void drawDeferred(Screen screen, GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTicks, ScreenDraw vanilla) {
+		deferredScreen = screen;
+		try {
+			drawMoved(screen, graphics, mouseX, mouseY, partialTicks, vanilla);
+		} finally {
+			deferredScreen = null;
+		}
+	}
+
+	/** Whether the tooltip about to be drawn is dropped. */
+	public static boolean hidesTooltip() {
+		return tooltipHiding != null && deferredScreen != null && tooltipHiding.hides(deferredScreen);
+	}
+
 	/** The dim backdrop stays in place (it covers the whole window) and fades with the flight. */
 	public static void drawDim(Screen screen, GuiGraphicsExtractor graphics, int x0, int y0, int x1, int y1, int top, int bottom, GradientFill vanilla) {
 		if (drawnOffset == 0 || flight == null) {
@@ -124,7 +143,7 @@ public final class InventoryViewHooks {
 		drawMoved(screen, graphics, mouseX, mouseY, partialTicks, screen::extractBackground);
 		graphics.nextStratum();
 		drawMoved(screen, graphics, mouseX, mouseY, partialTicks, screen::extractRenderState);
-		drawMoved(screen, graphics, mouseX, mouseY, partialTicks, GuiGraphicsExtractor::extractDeferredElements);
+		drawDeferred(screen, graphics, mouseX, mouseY, partialTicks, GuiGraphicsExtractor::extractDeferredElements);
 	}
 
 	private static int fade(int argb, float strength) {
