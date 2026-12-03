@@ -17,8 +17,11 @@ import mod.kelvinlby.opencrafter.encoder.pipeline.EncodeConfig;
 import mod.kelvinlby.opencrafter.encoder.pipeline.Job;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.DeathScreen;
+import net.minecraft.client.gui.screens.ConnectScreen;
+import net.minecraft.client.gui.screens.DisconnectedScreen;
 import net.minecraft.client.gui.screens.GenericMessageScreen;
+import net.minecraft.client.gui.screens.LevelLoadingScreen;
+import net.minecraft.client.gui.screens.ProgressScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientHandshakePacketListenerImpl;
 import net.minecraft.client.multiplayer.ClientPacketListener;
@@ -395,12 +398,14 @@ public final class ReplaySession {
 	}
 
 	/**
-	 * Nothing covers the world any more. A death screen counts as loaded: a player who joins dead
-	 * sees it until the recorded respawn, which is replayed while playing.
+	 * No connecting or level-loading screen covers the world any more. Any other screen counts as
+	 * loaded: a player who joins dead sees the death screen, and a server may open a dialog right
+	 * at join; both stay until the recorded client closes them, which is replayed while playing.
 	 */
 	private boolean noLoadingScreen() {
 		Screen screen = minecraft.gui.screen();
-		return screen == null || screen instanceof DeathScreen;
+		return !(screen instanceof GenericMessageScreen || screen instanceof LevelLoadingScreen || screen instanceof ProgressScreen
+			|| screen instanceof ConnectScreen || screen instanceof DisconnectedScreen);
 	}
 
 	/** From now on every frame falls at the configured point within its tick (exactly, when fps is a multiple of 20). */
