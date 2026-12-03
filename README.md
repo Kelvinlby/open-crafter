@@ -89,6 +89,8 @@ It uses only chaining injectors, so it runs alongside Singularity (both hand vie
 default): the player inventory, opened with the inventory key, flies in from the bottom of the
 screen and back down when closed, with configurable fly-in and fly-out durations (ticks). The dim
 backdrop stays in place and fades; the game takes input again as soon as the screen closes.
+*Hide Tooltips* (off by default): inventory screens draw no tooltip at all, not for items, the
+recipe book, creative tabs or buttons.
 
 **Gaze** (off by default; render-only) turns the rendered camera toward where the body acts:
 server-side rotations and actions off the crosshair. See [gaze](docs/ops/gaze.md).

@@ -31,7 +31,7 @@ Feature areas are `ModModule`s, installed by `client.OpenCrafterClient` with a `
 | Input executors | `client.input` | `open-crafter.input.mixins.json` |
 | Inventory executors | `client.inventory` | `open-crafter.inventory.mixins.json` |
 | Hand View | `client.handview` (pure math in `client.handview.anim`) | `open-crafter.handview.mixins.json` |
-| Inventory View (backpack fly-in / fly-out) | `client.inventoryview` (pure math in `client.inventoryview.anim`) | `open-crafter.inventoryview.mixins.json` |
+| Inventory View (backpack fly-in / fly-out, hidden tooltips) | `client.inventoryview` (pure math in `client.inventoryview.anim`) | `open-crafter.inventoryview.mixins.json` |
 | Gaze (render-only camera turn) | `client.gaze` (pure math in `client.gaze.anim`) | `open-crafter.gaze.mixins.json` |
 | Contact effects (cracks, break shrink, hinge swing, hit push) | `client.contact` (pure math in `client.contact.anim`) | `open-crafter.contact.mixins.json` |
 | Settings screen | `client.config` | – |
