@@ -57,8 +57,9 @@ token=...)`, `OPENCRAFTER_ENDPOINT` / `OPENCRAFTER_TOKEN` / `OPENCRAFTER_INSTANC
 
 `/opencrafter` (or Mod Menu's configure button) opens the settings screen, built with
 [YetAnotherConfigLib](https://modrinth.com/mod/yacl), which ships inside the jar (a newer
-standalone copy wins). Tabs: **Hand View**, **Vision** (push rate), **Input** (hold limits) and
-**Transport** (endpoint, token). Everything is persisted in `config/open-crafter.json`.
+standalone copy wins). Tabs: **Hand View**, **Inventory View**, **Gaze**, **Contact Effects**,
+**Vision** (push rate), **Input** (hold limits) and **Transport** (endpoint, token). Everything is
+persisted in `config/open-crafter.json`.
 
 **Hand View** (off until its *Enabled* toggle is on; purely visual) ports Singularity's Hand View
 module and adds per-action swing animations. It animates every in-world action of the local
@@ -84,11 +85,24 @@ neutral swing, so it never looks like an action.
 
 It uses only chaining injectors, so it runs alongside Singularity (both hand views then stack).
 
+**Inventory View** (purely visual) animates inventory screens. *Backpack Open Animation* (off by
+default): the player inventory, opened with the inventory key, flies in from the bottom of the
+screen and back down when closed, with configurable fly-in and fly-out durations (ticks). The dim
+backdrop stays in place and fades; the game takes input again as soon as the screen closes.
+
+**Gaze** (off by default; render-only) turns the rendered camera toward where the body acts:
+server-side rotations and actions off the crosshair. See [gaze](docs/ops/gaze.md).
+
+**Contact Effects** (purely visual) show each action's consequence at its contact point: break
+cracks, broken blocks shrinking into the item they dropped, doors, trapdoors, fence gates, levers
+and buttons swinging into their new state, hit entities pushed back. See [contact effects](docs/ops/contact-effects.md).
+
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md): layers, threading, flow semantics
 - [Protocol](docs/PROTOCOL.md): wire format and shared-memory layout
-- Ops: [vision](docs/ops/vision.md) · [status](docs/ops/status.md) · [input](docs/ops/input.md) · [inventory](docs/ops/inventory.md)
+- Ops: [vision](docs/ops/vision.md) · [status](docs/ops/status.md) · [input](docs/ops/input.md) · [inventory](docs/ops/inventory.md) · [interaction events](docs/ops/interaction.md)
+- Visuals: [gaze](docs/ops/gaze.md) · [contact effects](docs/ops/contact-effects.md)
 - [Recording encoder](docs/encoder.md): `./gradlew encode` replays packet recordings in parallel headless clients and writes RGB / flow / sensor datasets (a development tool, not part of the mod)
 
 ## Build

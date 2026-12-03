@@ -3,7 +3,7 @@
 Every in-world action the local player sends to the server becomes one **interaction**, whoever
 issued it: the keyboard, the backend's input ops, or another mod calling `MultiPlayerGameMode`
 or sending the packet itself. Interactions are ground-truth action labels for frames, the way
-`flow` is ground truth for motion; they also drive the mod's own visuals (Hand View).
+`optical_flow` is ground truth for motion; they also drive the mod's own visuals (Hand View).
 
 Design: [Unified Interaction Visualization](https://claude.ai/artifact/ELAZLk8XgxRRwnM8tAfCD9).
 
