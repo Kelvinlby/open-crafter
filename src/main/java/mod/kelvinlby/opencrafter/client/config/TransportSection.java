@@ -1,33 +1,30 @@
 package mod.kelvinlby.opencrafter.client.config;
 
 import dev.isxander.yacl3.api.ButtonOption;
-import dev.isxander.yacl3.api.ConfigCategory;
 import dev.isxander.yacl3.api.OptionGroup;
 import mod.kelvinlby.opencrafter.core.config.TransportConfig;
 import mod.kelvinlby.opencrafter.transport.TransportModule;
 import net.minecraft.client.Minecraft;
 
+import java.util.List;
+
 /** Where backends connect. Saving a change reopens the transport, so connected backends reconnect. */
-final class TransportTab {
+final class TransportSection {
 	private static final TransportConfig DEFAULTS = new TransportConfig();
 
-	private TransportTab() {
+	private TransportSection() {
 	}
 
-	static ConfigCategory build(TransportConfig draft, TransportModule transport) {
-		return ConfigCategory.createBuilder()
-			.name(Texts.name("transport"))
-			.tooltip(Texts.description("transport"))
-			.group(channel(draft))
-			.group(token(draft, transport))
-			.group(StatusLabels.group("transport.status", transport.describe()))
-			.build();
+	static List<OptionGroup> groups(TransportConfig draft, TransportModule transport) {
+		return List.of(channel(draft), token(draft, transport));
+	}
+
+	static OptionGroup status(TransportModule transport) {
+		return StatusLabels.group("transport.status", transport.describe());
 	}
 
 	private static OptionGroup channel(TransportConfig draft) {
-		return OptionGroup.createBuilder()
-			.name(Texts.name("transport.channel"))
-			.description(Options.description("transport.channel"))
+		return Tabs.group("transport.channel")
 			.option(Options.choice("transport.listen", TransportConfig.Listen.class, DEFAULTS.listen, () -> draft.listen, value -> draft.listen = value))
 			.option(Options.text("transport.socket_path", DEFAULTS.socketPath, () -> draft.socketPath, value -> draft.socketPath = value.strip()))
 			.option(Options.intField("transport.tcp_port", DEFAULTS.tcpPort, 0, 65535, () -> draft.tcpPort, value -> draft.tcpPort = value))
@@ -37,9 +34,7 @@ final class TransportTab {
 	}
 
 	private static OptionGroup token(TransportConfig draft, TransportModule transport) {
-		return OptionGroup.createBuilder()
-			.name(Texts.name("transport.auth"))
-			.description(Options.description("transport.auth"))
+		return Tabs.group("transport.auth")
 			.option(Options.text("transport.token", DEFAULTS.token, () -> draft.token, value -> draft.token = value.strip()))
 			.option(ButtonOption.createBuilder()
 				.name(Texts.name("transport.copy_token"))

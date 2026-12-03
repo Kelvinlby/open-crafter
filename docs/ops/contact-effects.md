@@ -6,7 +6,7 @@ effects show the **consequence at the contact point, continuously instead of in 
 only when the world really had that consequence**. They are driven by the interaction layer
 (`docs/ops/interaction.md`): every action the local player sends (keyboard, the backend, another
 mod through `MultiPlayerGameMode` or raw packets) and its outcome. Purely visual: the world,
-collisions and the server never see them. No ops; settings in the **Contact Effects** tab of the
+collisions and the server never see them. No ops; settings in the **Effects** tab of the
 settings screen (`contactEffects` in `config/open-crafter.json`).
 
 | Effect | Trigger | What is shown | Setting (default) |

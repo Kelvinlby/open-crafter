@@ -49,7 +49,7 @@ with Client() as c:                      # finds the running game by itself
 `Client()` pairs with the game automatically on Linux (also Flatpak launchers such as Prism
 from Flathub), macOS and Windows: the game writes a small discovery file that the client looks
 for. `python -m opencrafter` lists running games. To configure it by hand, use
-the Transport tab of the settings screen in game, or `Client("unix:/path.sock")`, `Client("tcp:127.0.0.1:port",
+the Connection tab of the settings screen in game, or `Client("unix:/path.sock")`, `Client("tcp:127.0.0.1:port",
 token=...)`, `OPENCRAFTER_ENDPOINT` / `OPENCRAFTER_TOKEN` / `OPENCRAFTER_INSTANCE` in Python
 ([details](docs/PROTOCOL.md#11-finding-the-game-discovery)).
 
@@ -57,8 +57,9 @@ token=...)`, `OPENCRAFTER_ENDPOINT` / `OPENCRAFTER_TOKEN` / `OPENCRAFTER_INSTANC
 
 `/opencrafter` (or Mod Menu's configure button) opens the settings screen, built with
 [YetAnotherConfigLib](https://modrinth.com/mod/yacl), which ships inside the jar (a newer
-standalone copy wins). Tabs: **Hand View**, **Inventory View**, **Gaze**, **Contact Effects**,
-**Render** (custom FOV, full bright), **Vision** (push rate), **Input** (hold limits) and **Transport** (endpoint, token). Everything is
+standalone copy wins). Tabs: **Hand View**, **Camera** (Gaze, custom FOV,
+full bright), **Effects** (Contact Effects, Inventory View) and **Connection** (transport channel and token, vision push
+rate, input hold limits, status). Everything is
 persisted in `config/open-crafter.json`.
 
 **Hand View** (off until its *Enabled* toggle is on; purely visual) ports Singularity's Hand View

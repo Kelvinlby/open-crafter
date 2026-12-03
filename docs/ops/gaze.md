@@ -7,7 +7,7 @@ frames show *which action, on which object, at which position*.
 
 It is **render-only**: input, physics, the player's own rotation, everything sent to the server and
 the status sensor's `rotation` are unchanged. It has no ops; it is configured in the settings
-screen (Gaze tab) or `config/open-crafter.json` → `gaze`. **Off by default** (`enabled: false`):
+screen (Camera tab) or `config/open-crafter.json` → `gaze`. **Off by default** (`enabled: false`):
 whether training frames should show this is an open research question.
 
 Design: [Unified Interaction Visualization](https://claude.ai/artifact/ELAZLk8XgxRRwnM8tAfCD9), phase 4.

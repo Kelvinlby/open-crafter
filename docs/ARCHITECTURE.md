@@ -85,7 +85,7 @@ Each game writes a discovery file into a per-user directory that the backend als
 the folder the sandbox shares with the host; `<temp dir>/open-crafter` on macOS and Windows).
 It names the endpoint, the TCP token if any, and the frame ring. `Client()` needs no
 arguments on Linux (native or Flatpak launchers), macOS and Windows. Manual overrides: the
-Transport tab of the settings screen in game, `Client("<endpoint>")` or `OPENCRAFTER_*`
+Connection tab of the settings screen in game, `Client("<endpoint>")` or `OPENCRAFTER_*`
 environment variables in Python. Details in `docs/PROTOCOL.md` §1.1–1.3.
 
 ### Control channel: Unix domain socket or loopback TCP

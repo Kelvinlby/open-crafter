@@ -73,7 +73,7 @@ Returns `streams`, `rate_mode`, `fixed_hz`, `has_readers`,
 
 ### Settings screen
 
-The **Vision** tab of the settings screen (`/opencrafter`) sets (and persists) the rate mode
+The **Connection** tab of the settings screen (`/opencrafter`) sets (and persists) the rate mode
 and the fixed rate, and shows the status map as it was when the screen opened.
 
 ## Frame meta

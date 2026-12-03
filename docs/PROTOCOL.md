@@ -68,7 +68,7 @@ owner-only.
 
 ### 1.3 Manual configuration
 
-In game, in the settings screen's **Transport** tab (`/opencrafter`, or Mod Menu; persisted in
+In game, in the settings screen's **Connection** tab (`/opencrafter`, or Mod Menu; persisted in
 `config/open-crafter.json`, applied on save; connected backends are disconnected):
 
 | Setting | Effect |

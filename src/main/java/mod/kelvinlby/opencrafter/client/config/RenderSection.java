@@ -1,36 +1,29 @@
 package mod.kelvinlby.opencrafter.client.config;
 
-import dev.isxander.yacl3.api.ConfigCategory;
 import dev.isxander.yacl3.api.Option;
 import dev.isxander.yacl3.api.OptionGroup;
 import mod.kelvinlby.opencrafter.core.config.CustomFovConfig;
 import mod.kelvinlby.opencrafter.core.config.FullBrightConfig;
 import mod.kelvinlby.opencrafter.core.config.FullBrightConfig.BrightnessMode;
 
+import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** How the world is drawn: a fixed field of view and full bright. */
-final class RenderTab {
+final class RenderSection {
 	private static final CustomFovConfig FOV_DEFAULTS = new CustomFovConfig();
 	private static final FullBrightConfig BRIGHT_DEFAULTS = new FullBrightConfig();
 
-	private RenderTab() {
+	private RenderSection() {
 	}
 
-	static ConfigCategory build(CustomFovConfig fov, FullBrightConfig bright) {
-		return ConfigCategory.createBuilder()
-			.name(Texts.name("render"))
-			.tooltip(Texts.description("render"))
-			.group(customFov(fov))
-			.group(fullBright(bright))
-			.build();
+	static List<OptionGroup> groups(CustomFovConfig fov, FullBrightConfig bright) {
+		return List.of(customFov(fov), fullBright(bright));
 	}
 
 	private static OptionGroup customFov(CustomFovConfig draft) {
-		return OptionGroup.createBuilder()
-			.name(Texts.name("render.custom_fov"))
-			.description(Options.description("render.custom_fov"))
+		return Tabs.group("render.custom_fov")
 			.option(Options.bool("render.custom_fov.enabled", FOV_DEFAULTS.enabled, () -> draft.enabled, value -> draft.enabled = value))
 			.option(Options.intSlider("render.custom_fov.fov", FOV_DEFAULTS.fov, CustomFovConfig.MIN_FOV, CustomFovConfig.MAX_FOV,
 				() -> draft.fov, value -> draft.fov = value))
@@ -39,9 +32,7 @@ final class RenderTab {
 	}
 
 	private static OptionGroup fullBright(FullBrightConfig draft) {
-		return OptionGroup.createBuilder()
-			.name(Texts.name("render.full_bright"))
-			.description(Options.description("render.full_bright"))
+		return Tabs.group("render.full_bright")
 			.option(Options.bool("render.full_bright.enabled", BRIGHT_DEFAULTS.enabled, () -> draft.enabled, value -> draft.enabled = value))
 			.option(mode("render.full_bright.overworld_mode", BRIGHT_DEFAULTS.overworldMode, () -> draft.overworldMode, value -> draft.overworldMode = value))
 			.option(mode("render.full_bright.nether_mode", BRIGHT_DEFAULTS.netherMode, () -> draft.netherMode, value -> draft.netherMode = value))
