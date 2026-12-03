@@ -2,7 +2,7 @@ package mod.kelvinlby.opencrafter.client.contact.shrink;
 
 import mod.kelvinlby.opencrafter.client.contact.anim.Easing;
 import mod.kelvinlby.opencrafter.client.contact.anim.Timeline;
-import mod.kelvinlby.opencrafter.client.contact.render.TempBlock;
+import mod.kelvinlby.opencrafter.client.worldblock.TempBlock;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;

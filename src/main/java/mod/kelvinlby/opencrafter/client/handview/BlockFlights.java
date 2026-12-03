@@ -11,6 +11,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 
 import java.util.ArrayList;
@@ -21,8 +22,8 @@ import java.util.Set;
 /**
  * Placed 3D blocks flying from the hand into place. Every placement launches its own
  * {@link MorphFlight}, independent of the hand's swing and of other flights, and its block is drawn
- * only once the flight lands or leaves the screen. A flight into a block hidden behind others still
- * runs to the end.
+ * only once the flight lands. Flights are drawn with the world (see {@link FlightRenderer}); one
+ * that leaves the view on its way lands at once.
  */
 final class BlockFlights {
 	/** A flight lasts this share of a swing, at the right click pace. */
@@ -58,10 +59,14 @@ final class BlockFlights {
 	void tick(boolean enabled) {
 		ticks++;
 		if (!enabled) {
+			flights.forEach(MorphFlight::end);
 			flights.clear();
 		}
 		boolean waitForRecord = VisionHooks.tracksMotion();
 		for (MorphFlight flight : flights) {
+			if (flight.arriving(ticks)) {
+				flight.land(heldBack.reveal(flight.target.pos()), ticks);
+			}
 			flight.tick(ticks, waitForRecord);
 		}
 		flights.removeIf(MorphFlight::done);
@@ -75,36 +80,33 @@ final class BlockFlights {
 		handPoseTicks[hand.ordinal()] = ticks;
 	}
 
-	/** Draws every flight; call at the end of the hand pass. Flights that left the screen end here. */
-	void draw(PoseStack pose, SubmitNodeCollector collector, int light, HandFrame frame, float partialTicks) {
-		lastFrame = frame;
-		boolean ended = false;
+	/** Submits every flight; call inside the level's feature submission. */
+	void submit(SubmitNodeCollector collector, Vec3 camera, ClientLevel level, float partialTicks) {
+		double now = ticks + partialTicks;
 		for (MorphFlight flight : flights) {
-			if (!flight.done() && !drawTracked(pose, collector, light, flight, frame, ticks + partialTicks)) {
-				flight.end();
-				ended = true;
+			if (!flight.done()) {
+				submitTracked(flight, collector, camera, level, now);
 			}
-		}
-		if (ended) {
-			heldBack.revealAllBut(travellingBlocks());
 		}
 	}
 
 	/**
-	 * Draws one flight as an object of its own for the vision sensor's flow: it carries on the held
-	 * item it left, and once settled on its block it hands its pixels over to the block.
+	 * Submits one flight as an object of its own for the vision sensor's flow; once settled on its
+	 * block it hands its pixels over to the block. A flight out of view on its way is cut short.
 	 */
-	private static boolean drawTracked(PoseStack pose, SubmitNodeCollector collector, int light, MorphFlight flight, HandFrame frame, double now) {
-		boolean settled = flight.settled(now);
-		boolean recorded = VisionHooks.beginHandObject(flight, flight.hand, settled);
+	private static void submitTracked(MorphFlight flight, SubmitNodeCollector collector, Vec3 camera, ClientLevel level, double now) {
+		boolean settled = flight.settledThisFrame(now);
+		boolean recorded = VisionHooks.beginWorldObject(flight, settled);
 		try {
-			boolean drawn = BlockMorph.draw(pose, collector, light, flight, frame, flight.weight(now));
-			if (drawn && recorded && settled) {
+			float weight = flight.weight(now);
+			boolean mustBeSeen = flight.travelling() && weight < 1;
+			if (!FlightRenderer.submit(flight, weight, mustBeSeen, collector, camera, level)) {
+				flight.cutShort();
+			} else if (recorded && settled) {
 				flight.noteSettledRecorded();
 			}
-			return drawn;
 		} finally {
-			VisionHooks.endHandObject();
+			VisionHooks.endOwner();
 		}
 	}
 

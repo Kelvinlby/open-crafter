@@ -1,5 +1,6 @@
 package mod.kelvinlby.opencrafter.client.handview;
 
+import mod.kelvinlby.opencrafter.client.worldblock.SectionRemesh;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -45,6 +46,20 @@ final class HeldBackBlocks {
 		}
 		BlockState state = instead.get(BlockPos.asLong(x, y, z));
 		return state == null ? real : state;
+	}
+
+	/** Draws a held-back block as it really is again; returns the wait for its section to be meshed with it. */
+	SectionRemesh reveal(BlockPos pos) {
+		Map<Long, BlockState> instead = drawnInstead;
+		if (level == null || !instead.containsKey(pos.asLong())) {
+			return SectionRemesh.none();
+		}
+		Map<Long, BlockState> next = new HashMap<>(instead);
+		next.remove(pos.asLong());
+		drawnInstead = Map.copyOf(next);
+		SectionRemesh remesh = SectionRemesh.from(pos);
+		redraw(level, pos);
+		return remesh;
 	}
 
 	/** Draws every held-back block as it really is again, except those at {@code keep}. */

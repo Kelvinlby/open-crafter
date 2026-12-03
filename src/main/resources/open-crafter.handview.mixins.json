@@ -8,6 +8,7 @@
 		"HandRendererMixin",
 		"ItemStackRenderStateAccessor",
 		"LayerRenderStateAccessor",
+		"LevelRendererFlightMixin",
 		"LivingEntitySwingMixin",
 		"RenderSectionRegionMixin",
 		"SodiumLevelSliceMixin"

@@ -1,5 +1,6 @@
 package mod.kelvinlby.opencrafter.client.contact.hinge;
 
+import mod.kelvinlby.opencrafter.client.worldblock.SectionRemesh;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Block;
@@ -28,12 +29,16 @@ public final class HiddenBlocks {
 		}
 	}
 
-	void reveal(ClientLevel level, BlockPos pos) {
+	/** Draws the real block again; returns the wait for its section to be meshed with it. */
+	SectionRemesh reveal(ClientLevel level, BlockPos pos) {
 		Set<Long> next = new HashSet<>(hidden);
-		if (next.remove(pos.asLong())) {
-			hidden = Set.copyOf(next);
-			redraw(level, pos);
+		if (!next.remove(pos.asLong())) {
+			return SectionRemesh.none();
 		}
+		hidden = Set.copyOf(next);
+		SectionRemesh remesh = SectionRemesh.from(pos);
+		redraw(level, pos);
+		return remesh;
 	}
 
 	/** Leaving the world: nothing to redraw. */

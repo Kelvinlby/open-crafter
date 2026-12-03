@@ -2,7 +2,7 @@ package mod.kelvinlby.opencrafter.client.contact;
 
 import mod.kelvinlby.opencrafter.client.contact.hinge.HiddenBlocks;
 import mod.kelvinlby.opencrafter.client.contact.push.HitPush;
-import mod.kelvinlby.opencrafter.client.contact.render.TempBlocks;
+import mod.kelvinlby.opencrafter.client.worldblock.TempBlocks;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.world.level.block.state.BlockState;

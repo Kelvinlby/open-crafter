@@ -1,4 +1,4 @@
-package mod.kelvinlby.opencrafter.client.contact.render;
+package mod.kelvinlby.opencrafter.client.worldblock;
 
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.Direction;

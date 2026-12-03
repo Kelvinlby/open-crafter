@@ -13,7 +13,7 @@ import org.jspecify.annotations.Nullable;
  * list with, per vertex, the reference view-space position and the current one. Objects that
  * vanished or changed shape get {@code w = 0} (their pixels become occluded); objects that
  * vanished from on top of world geometry get {@code w = 2} (their pixels follow the world).
- * An object a successor took over is paired with the successor. Pure CPU logic.
+ * Pure CPU logic.
  */
 public final class MotionMeshBuilder {
 	/** prev xyz, cur xyz, cur state ({@link #VANISHED}, {@link #MATCHED} or {@link #SETTLED}). */
@@ -29,7 +29,7 @@ public final class MotionMeshBuilder {
 		FloatArrayList out = new FloatArrayList();
 		prev.forEach((key, prevRecord) -> {
 			if (prevRecord.phase() == phase) {
-				GeometryRecord curRecord = counterpart(prev, cur, key, prevRecord);
+				GeometryRecord curRecord = counterpart(cur, key, prevRecord);
 				float state = curRecord != null ? MATCHED : prev.isSettled(key.owner()) ? SETTLED : VANISHED;
 				appendRecord(out, prevRecord, curRecord, state);
 			}
@@ -37,21 +37,10 @@ public final class MotionMeshBuilder {
 		return out;
 	}
 
-	/** The same surface in the current frame: same key, else the successor's, if it has the same shape. */
-	private static @Nullable GeometryRecord counterpart(FrameGeometry prev, @Nullable FrameGeometry cur, SubmitKey key, GeometryRecord prevRecord) {
-		if (cur == null) {
-			return null;
-		}
-		GeometryRecord same = cur.get(key);
-		if (same != null) {
-			return prevRecord.sameShape(same) ? same : null;
-		}
-		Object successor = cur.successorOf(key.owner());
-		if (successor == null || prev.hasOwner(successor)) {
-			return null;
-		}
-		GeometryRecord taken = cur.get(key.withOwner(successor));
-		return taken != null && prevRecord.sameShape(taken) ? taken : null;
+	/** The same surface in the current frame, if it kept its shape. */
+	private static @Nullable GeometryRecord counterpart(@Nullable FrameGeometry cur, SubmitKey key, GeometryRecord prevRecord) {
+		GeometryRecord same = cur == null ? null : cur.get(key);
+		return same != null && prevRecord.sameShape(same) ? same : null;
 	}
 
 	private static void appendRecord(FloatArrayList out, GeometryRecord prev, @Nullable GeometryRecord cur, float state) {

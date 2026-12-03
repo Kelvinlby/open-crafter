@@ -1,4 +1,4 @@
-package mod.kelvinlby.opencrafter.client.contact.render;
+package mod.kelvinlby.opencrafter.client.worldblock;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.QuadInstance;
@@ -23,17 +23,20 @@ import java.util.Set;
 import java.util.function.Function;
 
 /**
- * Submits a {@link TempBlock} into the level's feature submission, lit and tinted the way moving
+ * Submits a block model into the level's feature submission, lit and tinted the way moving
  * blocks (pistons, falling blocks) are, every quad with its own transform. Goes through the
  * vanilla submit pipeline only, so it renders on every backend and with shader packs.
  */
-final class TempBlockRenderer {
+public final class TempBlockRenderer {
 	private TempBlockRenderer() {
 	}
 
-	static void submit(TempBlock block, Function<BakedQuad, Matrix4fc> pose, SubmitNodeCollector collector, Vec3 camera, ClientLevel level) {
-		BlockPos pos = block.pos();
-		BlockState state = block.state();
+	/**
+	 * Submits {@code state}'s model as lit at {@code pos}, each quad moved by its block-local transform
+	 * (identity draws it exactly where the chunk mesh would). Inside the level's feature submission.
+	 */
+	public static void submit(BlockPos pos, BlockState state, Function<BakedQuad, Matrix4fc> pose, SubmitNodeCollector collector, Vec3 camera,
+		ClientLevel level) {
 		PoseStack poseStack = new PoseStack();
 		poseStack.translate(pos.getX() - camera.x, pos.getY() - camera.y, pos.getZ() - camera.z);
 		MovingBlockRenderState lighting = lighting(level, pos, state);

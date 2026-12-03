@@ -43,8 +43,11 @@ on OpenGL and Vulkan and with shader packs.
 
 Each temporary model is a world object of its own for the vision sensor
 (`VisionHooks.beginWorldObject`), so its triangles are matched frame to frame and get exact flow.
-A swing ends on the real block: the block is meshed again, the model stays drawn on top of it until
-a captured frame saw both (at most 20 ticks), and then its pixels keep the static reprojection
+A swing ends on the real block: the block is meshed again, and the model stays drawn on top of it
+until a frame was drawn from the section's fresh mesh (vanilla and Sodium report each mesh that goes
+live through `LevelRenderer.removeTransientBlocksInSection`, the hook vanilla uses for landing
+falling blocks), so no frame shows neither, and while flow is captured until a captured frame saw
+both (at most 20 ticks); then its pixels keep the static reprojection
 instead of being flagged occluded. A shrinking block that vanishes is occluded (it is gone). The
 hit push moves the entity's render state (`EntityRenderDispatcher.extractEntity`), so the displaced
 pose is what the entity recorder records. The crack overlay is static world geometry (a decal on

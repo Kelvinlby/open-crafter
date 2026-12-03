@@ -1,6 +1,5 @@
-package mod.kelvinlby.opencrafter.client.contact.render;
+package mod.kelvinlby.opencrafter.client.worldblock;
 
-import mod.kelvinlby.opencrafter.client.contact.anim.QuadPoints;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
@@ -9,7 +8,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.state.BlockState;
-import org.joml.Vector3fc;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -34,17 +32,5 @@ public final class ModelQuads {
 			quads.addAll(part.getQuads(null));
 		}
 		return quads;
-	}
-
-	public static List<QuadPoints> points(List<BakedQuad> quads) {
-		return quads.stream().map(ModelQuads::points).toList();
-	}
-
-	private static QuadPoints points(BakedQuad quad) {
-		List<Vector3fc> corners = new ArrayList<>(BakedQuad.VERTEX_COUNT);
-		for (int vertex = 0; vertex < BakedQuad.VERTEX_COUNT; vertex++) {
-			corners.add(quad.position(vertex));
-		}
-		return new QuadPoints(corners);
 	}
 }

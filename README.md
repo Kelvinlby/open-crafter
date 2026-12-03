@@ -78,7 +78,8 @@ neutral swing, so it never looks like an action.
   trembles while held), *Right Click* (Vanilla / **Smooth**: food slides from the hand to the
   middle and eases back when you stop, a copy of a 3D block item flies from the hand and turns
   into the placed block (its place, size, shape and facing; one flight per placement, so fast
-  placing has several in the air), which is drawn once it arrives, while a flat one (torch, rail,
+  placing has several in the air), which is drawn once it arrives; the flight is drawn with the
+  world, so shader packs shade it and nearer blocks hide it, while a flat one (torch, rail,
   flower) swings to 5 % and back, using an entity or block
   shakes the hand until released), old animations, swing hand, swing duration
 - Main Hand / Off Hand / Arm: scale, position and rotation per axis

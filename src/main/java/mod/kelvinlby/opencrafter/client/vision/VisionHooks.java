@@ -172,25 +172,8 @@ public final class VisionHooks {
 	}
 
 	/**
-	 * Hand-pass geometry that is an object of its own (a block flying from the hand), tracked
-	 * under {@code owner}'s identity wherever it is drawn. {@code leftHand}: the hand whose held item
-	 * it carries on when that item is gone; {@code settled}: it sits exactly on world geometry now,
-	 * which takes over its pixels once it is gone. True when this frame is recorded for flow.
-	 */
-	public static boolean beginHandObject(Object owner, @Nullable InteractionHand leftHand, boolean settled) {
-		boolean recording = RECORDER.isRecording();
-		Object continues = leftHand == null ? null : new SubmitKey.HandOwner(leftHand);
-		RECORDER.beginHandObject(recording ? owner : null, continues, settled);
-		return recording;
-	}
-
-	public static void endHandObject() {
-		RECORDER.endHandObject();
-	}
-
-	/**
 	 * World geometry that is an object of its own (a block model animated in place of the real
-	 * block), tracked under {@code owner}'s identity; draw it inside the level's submission.
+	 * block, a block flying from the hand into place), tracked under {@code owner}'s identity; draw it inside the level's submission.
 	 * {@code settled}: it coincides with the real block now, which takes over its pixels once it is
 	 * gone. True when this frame is recorded for flow. Pair with {@link #endOwner}.
 	 */

@@ -1,4 +1,4 @@
-package mod.kelvinlby.opencrafter.client.contact.render;
+package mod.kelvinlby.opencrafter.client.worldblock;
 
 import mod.kelvinlby.opencrafter.client.vision.VisionHooks;
 import net.minecraft.client.Minecraft;
@@ -57,7 +57,7 @@ public final class TempBlocks {
 		boolean settled = block.settled(now);
 		boolean recorded = VisionHooks.beginWorldObject(block, settled);
 		try {
-			TempBlockRenderer.submit(block, block.pose(now), collector, camera, level);
+			TempBlockRenderer.submit(block.pos(), block.state(), block.pose(now), collector, camera, level);
 			if (recorded && settled) {
 				block.noteSettledRecorded();
 			}

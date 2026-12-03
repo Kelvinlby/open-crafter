@@ -1,0 +1,14 @@
+{
+	"required": true,
+	"package": "mod.kelvinlby.opencrafter.mixin.worldblock",
+	"compatibilityLevel": "JAVA_25",
+	"client": [
+		"LevelRendererRemeshMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	},
+	"overwrites": {
+		"requireAnnotations": true
+	}
+}

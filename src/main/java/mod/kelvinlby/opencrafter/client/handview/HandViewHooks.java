@@ -9,6 +9,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.item.ItemStackRenderState;
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.FirstPersonHandsAndItemsRenderState;
 import net.minecraft.client.renderer.state.level.PlayerRenderState;
 import net.minecraft.world.InteractionHand;
@@ -104,10 +105,11 @@ public final class HandViewHooks {
 		view.flights.noteHandPose(hand, handFrame, pose);
 	}
 
-	/** At the end of the hand pass, with {@code pose} back at its start: draws the blocks flying from the hand. */
-	public static void endHands(PoseStack pose, SubmitNodeCollector collector, PlayerRenderState player) {
-		if (active() != null && player.avatarRenderState != null) {
-			view.flights.draw(pose, collector, player.avatarRenderState.lightCoords, handFrame, partialTicks);
+	/** Inside the level's feature submission: draws the blocks flying from the hand, in first person. */
+	public static void submitWorld(SubmitNodeCollector collector, CameraRenderState camera) {
+		Minecraft minecraft = Minecraft.getInstance();
+		if (active() != null && minecraft.level != null && minecraft.options.getCameraType().isFirstPerson()) {
+			view.flights.submit(collector, camera.pos, minecraft.level, camera.cameraEntityPartialTicks);
 		}
 	}
 

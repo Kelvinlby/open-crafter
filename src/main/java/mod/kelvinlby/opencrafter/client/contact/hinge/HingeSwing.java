@@ -3,8 +3,9 @@ package mod.kelvinlby.opencrafter.client.contact.hinge;
 import mod.kelvinlby.opencrafter.client.contact.EffectClock;
 import mod.kelvinlby.opencrafter.client.contact.anim.HingeFit;
 import mod.kelvinlby.opencrafter.client.contact.anim.PartMotion;
-import mod.kelvinlby.opencrafter.client.contact.render.ModelQuads;
-import mod.kelvinlby.opencrafter.client.contact.render.TempBlocks;
+import mod.kelvinlby.opencrafter.client.contact.anim.QuadPoints;
+import mod.kelvinlby.opencrafter.client.worldblock.ModelQuads;
+import mod.kelvinlby.opencrafter.client.worldblock.TempBlocks;
 import mod.kelvinlby.opencrafter.client.interaction.event.BlockChange;
 import mod.kelvinlby.opencrafter.client.interaction.event.InteractionEvent;
 import mod.kelvinlby.opencrafter.client.interaction.event.InteractionKind;
@@ -18,6 +19,7 @@ import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import org.joml.Vector3fc;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -79,13 +81,25 @@ public final class HingeSwing implements InteractionListener {
 			return;
 		}
 		List<BakedQuad> quads = ModelQuads.of(change.after(), change.pos());
-		List<PartMotion> motions = HingeFit.solve(ModelQuads.points(quads), ModelQuads.points(ModelQuads.of(change.before(), change.pos())));
+		List<PartMotion> motions = HingeFit.solve(points(quads), points(ModelQuads.of(change.before(), change.pos())));
 		if (motions == null) {
 			return;
 		}
 		SwingingBlock block = new SwingingBlock(change.pos(), change.after(), quads, motions, hidden, ticks, clock.tickTime());
 		blocks.add(block);
 		block.start(level);
+	}
+
+	private static List<QuadPoints> points(List<BakedQuad> quads) {
+		return quads.stream().map(HingeSwing::points).toList();
+	}
+
+	private static QuadPoints points(BakedQuad quad) {
+		List<Vector3fc> corners = new ArrayList<>(BakedQuad.VERTEX_COUNT);
+		for (int vertex = 0; vertex < BakedQuad.VERTEX_COUNT; vertex++) {
+			corners.add(quad.position(vertex));
+		}
+		return new QuadPoints(corners);
 	}
 
 	/** Blocks drawn by a block entity renderer animate themselves (chests, barrels): left alone. */

@@ -67,6 +67,10 @@
 		{
 			"config": "open-crafter.fullbright.mixins.json",
 			"environment": "client"
+		},
+		{
+			"config": "open-crafter.worldblock.mixins.json",
+			"environment": "client"
 		}
 	],
 	"depends": {

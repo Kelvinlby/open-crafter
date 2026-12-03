@@ -6,7 +6,7 @@ import mod.kelvinlby.opencrafter.client.contact.crack.CrackOverlay;
 import mod.kelvinlby.opencrafter.client.contact.hinge.HiddenBlocks;
 import mod.kelvinlby.opencrafter.client.contact.hinge.HingeSwing;
 import mod.kelvinlby.opencrafter.client.contact.push.HitPush;
-import mod.kelvinlby.opencrafter.client.contact.render.TempBlocks;
+import mod.kelvinlby.opencrafter.client.worldblock.TempBlocks;
 import mod.kelvinlby.opencrafter.client.contact.shrink.BreakShrink;
 import mod.kelvinlby.opencrafter.client.interaction.Interactions;
 import mod.kelvinlby.opencrafter.core.config.ConfigStore;

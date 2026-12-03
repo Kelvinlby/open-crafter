@@ -1,4 +1,4 @@
-package mod.kelvinlby.opencrafter.client.contact.render;
+package mod.kelvinlby.opencrafter.client.worldblock;
 
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.BlockPos;
@@ -23,7 +23,10 @@ public interface TempBlock {
 	/** For the frame at {@code now}: each quad's block-local transform. Starts the effect's timeline. */
 	Function<BakedQuad, Matrix4fc> pose(double now);
 
-	/** It coincides with the real block in this frame (see {@code VisionHooks.beginWorldObject}). */
+	/**
+	 * It coincides with the real block in this frame (see {@code VisionHooks.beginWorldObject}). Asked
+	 * once per frame drawn, right before drawing it.
+	 */
 	boolean settled(double now);
 
 	/** A frame recorded for optical flow drew it {@link #settled}. */
