@@ -6,6 +6,8 @@ import com.google.gson.JsonParser;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -80,6 +82,10 @@ public final class Recording {
 
 	/** A stable name for outputs: the file name without recording extensions. */
 	public String baseName() {
+		return baseName(path);
+	}
+
+	public static String baseName(Path path) {
 		String name = path.getFileName().toString();
 		for (String ext : List.of(".tar", ".mcrec.part", ".mcrec", ".part")) {
 			if (name.endsWith(ext)) {
@@ -96,6 +102,28 @@ public final class Recording {
 	/** Wall-clock length of the session from its {@code session.json}, if it has one. */
 	public OptionalLong durationMillis() {
 		return durationMillis >= 0 ? OptionalLong.of(durationMillis) : OptionalLong.empty();
+	}
+
+	/** The final segment has a fixed-size trailer with an empty next-segment name. */
+	public OptionalLong durationMillis(McrecHeader header) throws IOException {
+		if (durationMillis >= 0 || Files.isDirectory(path) || path.getFileName().toString().endsWith(".tar")) {
+			return durationMillis();
+		}
+		Path last = path.resolveSibling(segments.getLast().name());
+		ByteBuffer tail = ByteBuffer.allocate(1 + 4 + 8 + 8 + 4 + McrecFormat.TRAILER_TEXT.length);
+		try (FileChannel file = FileChannel.open(last)) {
+			long offset = file.size() - tail.capacity();
+			if (offset < 0 || file.read(tail, offset) != tail.capacity()) {
+				return OptionalLong.empty();
+			}
+		}
+		tail.flip();
+		long lastMicros = tail.getLong(13);
+		if ((tail.get(0) & 0xff) != McrecFormat.TRAILER_MARKER || tail.getInt(21) != 0
+			|| !tail.position(25).equals(ByteBuffer.wrap(McrecFormat.TRAILER_TEXT)) || lastMicros < header.segmentStartMicros()) {
+			return OptionalLong.empty();
+		}
+		return OptionalLong.of((lastMicros - header.segmentStartMicros()) / 1000);
 	}
 
 	/** Bytes of all segments on disk (the whole tar for a session tar). */

@@ -87,8 +87,10 @@ public final class ReplaySession {
 	private @Nullable EpisodeWriter writer;
 	private Stage stage = Stage.LOADING;
 	private long replayMicros;
-	private long captureFromMicros;
-	private long captureUntilMicros;
+	private long elapsedNanos;
+	private long frameNumber;
+	private long skipFrames;
+	private long captureFrames;
 	private boolean capturingThisLoop;
 	private boolean frameDue;
 	private int settleRenders;
@@ -104,14 +106,10 @@ public final class ReplaySession {
 		this.clock = clock;
 		Recording recording = Recording.open(job.recordingPath());
 		int tickEndId = C2SDecoder.playId(ServerboundClientTickEndPacket.INSTANCE);
-		TickSchedule schedule;
-		try (RecordingReader scan = recording.reader()) {
-			schedule = TickSchedule.scan(scan, tickEndId);
-		}
 		RecordingReader reader = recording.reader();
 		this.header = reader.header();
 		int delayMillis = config.s2cDelayMillis >= 0 ? config.s2cDelayMillis : header.pingMillis();
-		this.feed = new RecordFeed(reader, schedule, tickEndId, C2SDecoder.playId(new ServerboundPlayerLoadedPacket()), delayMillis * 1000L);
+		this.feed = new RecordFeed(reader, tickEndId, C2SDecoder.playId(new ServerboundPlayerLoadedPacket()), delayMillis * 1000L);
 		this.connection = new ReplayConnection(config.serverResourcePacks);
 		this.actions = new ActionReplayer(minecraft);
 	}
@@ -220,7 +218,8 @@ public final class ReplaySession {
 			stats.onFrameCaptured();
 			logProgressEvery(PROGRESS_FRAMES);
 		}
-		if (stage == Stage.PLAYING && replayFinished()) {
+		// The loading iteration can consume the final record. Still render the first frame.
+		if (stage == Stage.PLAYING && elapsedNanos > 0 && !frameDue && replayFinished()) {
 			beginDraining();
 		}
 	}
@@ -240,11 +239,12 @@ public final class ReplaySession {
 	/** Feeds the recording up to where its client had loaded the world, then waits for this client to load. */
 	private void pumpLoading() {
 		try {
-			feed.readUntilLoaded();
+			if (feed.loadedMicros() < 0) {
+				feed.load(this::receive, connection::chunks);
+			}
 		} catch (IOException e) {
 			throw new ReplayException("Could not read " + job.recording(), e);
 		}
-		feed.deliverAllS2C(this::receive);
 		if (clientLoaded()) {
 			beginPlaying();
 		}
@@ -252,15 +252,11 @@ public final class ReplaySession {
 
 	private void beginPlaying() {
 		long loaded = feed.loadedMicros();
-		if (loaded < 0) {
-			throw new ReplayException("The recording never reached a loaded world", null);
-		}
 		clock.freeze();
 		alignTickPhase();
 		replayMicros = loaded;
-		captureFromMicros = loaded + Math.round(config.startSeconds * 1e6);
-		captureUntilMicros = config.maxSeconds > 0 ? captureFromMicros + Math.round(config.maxSeconds * 1e6) : Long.MAX_VALUE;
-		feed.dropTicksUntil(loaded);
+		skipFrames = (long) (config.startSeconds * config.fps);
+		captureFrames = config.maxSeconds > 0 ? (long) Math.ceil(config.maxSeconds * config.fps) : Long.MAX_VALUE;
 		writer = EncoderCapture.openEpisode(job);
 		EncoderFrames.INSTANCE.attach(writer);
 		EncoderCapture.configureVision(config.streams);
@@ -275,7 +271,7 @@ public final class ReplaySession {
 	 */
 	private void stepPlaying() {
 		if (frameDue && (settler.allSectionsMeshed(minecraft) || settleRenders >= config.chunkSettleFrames)) {
-			capturingThisLoop = replayMicros >= captureFromMicros;
+			capturingThisLoop = frameNumber > skipFrames;
 			frameDue = false;
 			settleRenders = 0;
 			return;
@@ -290,14 +286,16 @@ public final class ReplaySession {
 		if (config.chunkSettleFrames > 0 && meshesPending) {
 			frameDue = true;
 		} else {
-			capturingThisLoop = replayMicros >= captureFromMicros;
+			capturingThisLoop = frameNumber > skipFrames;
 		}
 	}
 
 	private void advanceFrame() {
-		long frameNanos = config.frameNanos();
-		clock.advance(frameNanos);
-		replayMicros += frameNanos / 1000;
+		// Round the absolute timestamp so fractional frame periods never accumulate drift.
+		long nextNanos = Math.round(++frameNumber * 1e9 / config.fps);
+		clock.advance(nextNanos - elapsedNanos);
+		elapsedNanos = nextNanos;
+		replayMicros = feed.loadedMicros() + Math.round(elapsedNanos / 1000.0);
 		try {
 			feed.readAhead(replayMicros);
 		} catch (IOException e) {
@@ -307,7 +305,7 @@ public final class ReplaySession {
 	}
 
 	private boolean replayFinished() {
-		return feed.exhausted() || replayMicros >= captureUntilMicros;
+		return feed.exhausted() || stats.framesCaptured() >= captureFrames;
 	}
 
 	private void beginDraining() {
@@ -330,7 +328,13 @@ public final class ReplaySession {
 			EpisodeWriter episode = writer;
 			if (episode != null) {
 				episode.close();
-				EpisodeSummary.write(job, header, stats, connection.decodeErrors(), c2sDecodeErrors, feed.gaps(), episode);
+				if (episode.written() == 0) {
+					throw new IOException("No frames in the requested capture interval");
+				}
+				if (episode.written() != stats.framesCaptured()) {
+					throw new IOException("Wrote " + episode.written() + " of " + stats.framesCaptured() + " frames");
+				}
+				EpisodeSummary.write(job, header, stats, connection.decodeErrors(), c2sDecodeErrors, feed.gaps(), feed.warnings(), episode);
 			}
 			feed.close();
 		} catch (IOException e) {

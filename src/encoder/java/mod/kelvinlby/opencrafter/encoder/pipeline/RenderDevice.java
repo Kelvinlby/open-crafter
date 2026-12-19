@@ -1,0 +1,157 @@
+package mod.kelvinlby.opencrafter.encoder.pipeline;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.stream.Stream;
+
+/** Linux worker device selection. Render nodes are independent of the monitor and the desktop session. */
+public record RenderDevice(String kind, String pci, String vendor, String node) {
+	private static final Path DRM = Path.of("/sys/class/drm");
+	private static final Path KFD = Path.of("/sys/class/kfd/kfd/topology/nodes");
+	private static final String NVIDIA = "0x10de";
+	private static final String AMD = "0x1002";
+	private static final String INTEL = "0x8086";
+
+	public static RenderDevice resolve(String request) throws IOException {
+		String id = request.toLowerCase(Locale.ROOT);
+		if (id.equals("auto") || id.equals("cpu")) {
+			return new RenderDevice(id, "", "", "");
+		}
+		return select(id, devices());
+	}
+
+	static RenderDevice select(String id, List<RenderDevice> devices) {
+		return devices.stream().filter(d -> d.pci.equals(id) || !d.kind.equals("unknown") && d.kind.equals(id)).findFirst()
+			.orElseThrow(() -> new IllegalArgumentException("No GPU matching " + id + ". Use auto, cpu, discrete, integrated or a PCI address. Found " + devices));
+	}
+
+	private static List<RenderDevice> devices() throws IOException {
+		List<RenderDevice> devices = new ArrayList<>();
+		try (Stream<Path> paths = Files.list(DRM)) {
+			for (Path render : paths.filter(p -> p.getFileName().toString().startsWith("renderD")).sorted().toList()) {
+				String node = render.getFileName().toString();
+				Path device = render.resolve("device");
+				if (!Files.isReadable(device.resolve("vendor")) || !Files.isWritable(Path.of("/dev/dri", node))) {
+					continue;
+				}
+				String pci = device.toRealPath().getFileName().toString();
+				String vendor = Files.readString(device.resolve("vendor")).trim();
+				String kind = switch (vendor) {
+					case NVIDIA -> "discrete";
+					case INTEL -> pci.endsWith(":00:02.0") ? "integrated" : "discrete";
+					case AMD -> amdKind(node);
+					default -> null;
+				};
+				if (kind != null) {
+					devices.add(new RenderDevice(kind, pci, vendor, node));
+				}
+			}
+		}
+		return devices;
+	}
+
+	/** AMD's topology distinguishes shared system memory from a discrete card's local memory. */
+	private static String amdKind(String node) throws IOException {
+		if (Files.isDirectory(KFD)) {
+			try (Stream<Path> nodes = Files.list(KFD)) {
+				for (Path path : nodes.toList()) {
+					Path file = path.resolve("properties");
+					if (Files.isReadable(file)) {
+						List<String> properties = Files.readAllLines(file);
+						if (properties.contains("drm_render_minor " + node.substring("renderD".length()))) {
+							return properties.contains("local_mem_size 0") ? "integrated" : "discrete";
+						}
+					}
+				}
+			}
+		}
+		return "unknown";
+	}
+
+	boolean useNvenc() {
+		return kind.equals("auto") || vendor.equals(NVIDIA);
+	}
+
+	/** Mesa opens the selected render node. Check that even if the renderer string omits the model. */
+	public void verify(String renderer, String type) throws IOException {
+		if (kind.equals("auto")) {
+			return;
+		}
+		String name = renderer.toLowerCase(Locale.ROOT);
+		boolean software = type.equals("CPU") || name.contains("llvmpipe") || name.contains("softpipe");
+		boolean matches = kind.equals("cpu") ? software : !software && (vendor.equals(NVIDIA)
+			? name.contains("nvidia") : hasOpenNode());
+		if (!matches) {
+			throw new IOException("Requested " + this + " but Minecraft selected " + renderer + " (" + type + ")");
+		}
+	}
+
+	private boolean hasOpenNode() throws IOException {
+		Path target = Path.of("/dev/dri", node);
+		try (Stream<Path> files = Files.list(Path.of("/proc/self/fd"))) {
+			for (Path fd : files.toList()) {
+				try {
+					if (Files.readSymbolicLink(fd).equals(target)) {
+						return true;
+					}
+				} catch (java.nio.file.NoSuchFileException closed) {
+					// Another thread closed the descriptor during enumeration.
+				}
+			}
+			return false;
+		}
+	}
+
+	/** Restrict both driver loaders in the child process only, including when Minecraft switches backend. */
+	void configure(Map<String, String> env) throws IOException {
+		if (kind.equals("auto")) {
+			return;
+		}
+		for (String key : List.of("DRI_PRIME", "MESA_VK_DEVICE_SELECT", "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE",
+			"VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_ADD_DRIVER_FILES",
+			"LIBGL_ALWAYS_SOFTWARE", "MESA_LOADER_DRIVER_OVERRIDE", "GALLIUM_DRIVER", "SDL_HINT_EGL_DEVICE",
+			"__EGL_VENDOR_LIBRARY_DIRS", "__EGL_VENDOR_LIBRARY_FILENAMES", "__NV_PRIME_RENDER_OFFLOAD", "__GLX_VENDOR_LIBRARY_NAME")) {
+			env.remove(key);
+		}
+		boolean nvidia = vendor.equals(NVIDIA);
+		String egl = nvidia ? "nvidia" : "mesa";
+		String driver = switch (vendor) {
+			case NVIDIA -> "nvidia";
+			case AMD -> "radeon";
+			case INTEL -> "intel";
+			default -> "lvp";
+		};
+		manifest(env, "__EGL_VENDOR_LIBRARY_FILENAMES", "glvnd/egl_vendor.d", egl);
+		manifest(env, "VK_DRIVER_FILES", "vulkan/icd.d", driver + "_icd");
+		if (kind.equals("cpu")) {
+			env.put("LIBGL_ALWAYS_SOFTWARE", "true");
+			env.put("GALLIUM_DRIVER", "llvmpipe");
+		} else if (nvidia) {
+			env.put("__GLX_VENDOR_LIBRARY_NAME", "nvidia");
+		} else {
+			env.put("DRI_PRIME", "pci-" + pci.replace(':', '_').replace('.', '_'));
+			env.put("MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE", "1");
+		}
+	}
+
+	private static void manifest(Map<String, String> env, String key, String directory, String driver) throws IOException {
+		for (String prefix : List.of("/etc", "/usr/share", "/usr/local/share")) {
+			Path dir = Path.of(prefix, directory);
+			if (Files.isDirectory(dir)) {
+				try (Stream<Path> files = Files.list(dir)) {
+					var match = files.filter(p -> p.getFileName().toString().matches("([0-9]+_)?" + driver + "(\\.[^.]+)?\\.json"))
+						.filter(p -> !p.toString().contains("i686")).sorted().findFirst();
+					if (match.isPresent()) {
+						env.put(key, match.get().toString());
+						return;
+					}
+				}
+			}
+		}
+	}
+}

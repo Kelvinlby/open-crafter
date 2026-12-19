@@ -10,7 +10,9 @@ import mod.kelvinlby.opencrafter.encoder.format.RecordingReader;
 import mod.kelvinlby.opencrafter.encoder.format.SegmentWriter;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -40,6 +42,18 @@ public final class ProtocolNormalizer {
 	}
 
 	public static Result normalize(Recording recording, Path target, int nativeProtocol, String nativeVersionName) throws IOException {
+		// SegmentWriter closes even on exceptions. Publish to the cache only after validation.
+		Path staged = target.resolveSibling(target.getFileName() + ".pending");
+		try {
+			Result result = translateRecording(recording, staged, nativeProtocol, nativeVersionName);
+			Files.move(staged, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			return result;
+		} finally {
+			Files.deleteIfExists(staged);
+		}
+	}
+
+	private static Result translateRecording(Recording recording, Path target, int nativeProtocol, String nativeVersionName) throws IOException {
 		try (RecordingReader reader = recording.reader()) {
 			McrecHeader header = reader.header();
 			int recorded = header.protocolVersion();

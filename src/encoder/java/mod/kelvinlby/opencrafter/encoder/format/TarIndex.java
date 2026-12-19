@@ -40,7 +40,15 @@ public final class TarIndex {
 				}
 				String name = field(h, 0, 100);
 				String prefix = field(h, 345, 155);
-				long size = Long.parseLong(field(h, 124, 12).trim(), 8);
+				long size;
+				try {
+					size = Long.parseLong(field(h, 124, 12).trim(), 8);
+				} catch (NumberFormatException e) {
+					throw new IOException("Invalid tar member size for " + name, e);
+				}
+				if (size < 0) {
+					throw new IOException("Negative tar member size for " + name);
+				}
 				members.put(prefix.isEmpty() ? name : prefix + "/" + name, new Member(position + BLOCK, size));
 				position += BLOCK + (size + BLOCK - 1) / BLOCK * BLOCK;
 			}

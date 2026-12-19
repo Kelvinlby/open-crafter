@@ -19,7 +19,9 @@ encoder's worker clients, and the mod jar never contains it.
 | `-Pworkers` | cores / 3, at most 4 | worker clients running at once |
 | `-Pconfig` | built-in defaults | capture settings, a JSON file (below) |
 | `-Pprofile` | `run/` | game profile every worker copies |
-| `-Pdisplay` | `offscreen` | `offscreen` (GPU, no window), `xvfb` (software rendering), `native` (visible windows) |
+| `-Pgpu` | `auto` | Linux renderer selection by `discrete`, `integrated`, `cpu` or full PCI address |
+| `-Pbackend` | `profile` | use the profile setting or request `opengl` or `vulkan` |
+| `-Pdisplay` | `offscreen` | `offscreen` (no window), `xvfb` (private X server), `native` (visible windows) |
 | `-Pretries` | 1 | extra attempts for a recording whose worker failed |
 | `-PstallMinutes` | 10 | a worker with no progress for this long is killed |
 | `-Pforce` | | redo recordings whose episode already exists |
@@ -39,20 +41,48 @@ end. Should the disk still drop below half the reserve, the job with the most le
 stopped and its folder deleted. When nothing more fits, the run stops and writes
 `ENCODE-PAUSED.md` into the output folder: what is encoded, what is not, and the command to
 continue, which is the same command again (it is removed by a run that leaves nothing pending).
-Translated copies of recordings (`.encoder/native/`) are deleted once their episode is done.
+The estimate uses session metadata or the final segment trailer when available, falling back
+to file size for unfinished recordings. Translated copies (`.encoder/native/`) are deleted
+once their episode is done.
 
 **The profile.** Each worker's game directory is a copy of the dev client's `run/` folder: mods,
 `options.txt` (GUI scale, render distance, graphics, FOV, ...), mod configs, shader packs and
 resource packs. Configure everything there with `./gradlew runClient` and the encoder uses it.
 `mods/`, `shaderpacks/`, `resourcepacks/` are linked, everything else is copied afresh per worker
 slot at the start of every run (`<output>/.encoder/workers/`). Worlds, logs and crash reports are
-left out. The worker only overrides what never shows in the picture: vsync, frame limit, pause on
-lost focus and sound volume. A replay has no network, so proxy handlers that client mods put on
+left out. The worker sets the capture size, disables fullscreen and onboarding, applies any
+backend override and disables vsync, frame limiting, pause on lost focus and sound.
+A replay has no network, so proxy handlers that client mods put on
 connections (e.g. a SOCKS proxy) are removed from the replay connection.
 
-**Headless.** `offscreen` uses SDL's offscreen video driver: the client renders on the real GPU
-(OpenGL through EGL, or Vulkan) without any window or X server. `xvfb` needs `xvfb-run` and renders
-in software (slow; for machines without a GPU).
+### Headless rendering on Linux
+
+The default is 864×480 landscape at 20 fps. For example, to use an AMD integrated GPU with Vulkan
+and a fresh profile, run
+
+```bash
+./gradlew encode -Pinput=recordings -Poutput=datasets -Pprofile=build/empty-profile \
+  -Pgpu=integrated -Pbackend=vulkan
+```
+
+Keep `-Pdisplay=offscreen` whether a monitor is attached to either GPU or the machine is headless.
+Workers clear `DISPLAY` and `WAYLAND_DISPLAY` and use SDL offscreen. Install `xvfb-run` and
+`xauth` for Vulkan drivers that lack `VK_EXT_headless_surface`. The encoder automatically
+retries that failure on a private X server with the same renderer and backend. Set
+`-Pdisplay=xvfb` to use it from the start. Use mods compatible with the requested backend.
+
+- `auto` inherits driver preferences. Explicit requests change only the worker environment.
+- `integrated` and `discrete` select the first matching accessible Linux DRM render node.
+  This requires driver access under `/dev/dri` and the appropriate EGL or Vulkan driver
+  (NVIDIA or Mesa). AMD classification uses the kernel KFD topology. If unavailable,
+  specify the PCI address shown by `ls -l /dev/dri/by-path/`, e.g. `-Pgpu=0000:0c:00.0`.
+  Selection between multiple NVIDIA cards using the same driver is not guaranteed.
+- `cpu` uses Mesa software rendering (llvmpipe for OpenGL, Lavapipe for Vulkan) and software
+  video encoding. Install the Mesa drivers and ffmpeg with libx265. Start with `-Pworkers=1`.
+
+The worker checks the selected renderer and backend before capture. See `renderer` and
+`graphics_backend` in `episode.json` for what Minecraft used. Use a new output folder or
+`-Pforce` when changing settings to re-encode completed episodes.
 
 ### Capture settings (`-Pconfig`)
 
@@ -62,7 +92,8 @@ Any key left out keeps its default.
 {
   "fps": 20,
   "tickPhase": 0.5,
-  "width": 854, "height": 480,
+  "width": 864, "height": 480,
+  "gpu": "auto", "backend": "profile",
   "streams": ["rgb", "optical_flow", "flow_occluded"],
   "rgb": { "encoder": "auto", "quality": 8, "preset": "", "pixelFormat": "yuv444p10le", "file": "rgb.mkv", "extraArgs": [] },
   "opticalFlow": { "precision": "f16", "q16Scale": 16, "zstdLevel": 3 },
@@ -80,8 +111,9 @@ Any key left out keeps its default.
 | `fps` | captured frames per second of recording time; ticks always run at the recorded rate |
 | `tickPhase` | where each frame falls within its tick when `fps` is a multiple of 20 (0 = right after a tick) |
 | `width`, `height` | framebuffer size |
+| `gpu`, `backend` | same choices as above. Command-line settings take precedence |
 | `streams` | open-crafter vision streams (see `docs/ops/vision.md`): `rgb`, `optical_flow`, `scene_flow`, `depth`, `flow_occluded`; default `["rgb"]`. The old name `flow` is now `optical_flow` and is rejected |
-| `rgb.encoder` | `auto` (default): `hevc_nvenc` where the NVIDIA GPU can run it, else `libx265`; or any ffmpeg encoder: `libsvtav1`, `av1_nvenc`, `libaom-av1`, `ffv1` (lossless), ... |
+| `rgb.encoder` | `auto` tries `hevc_nvenc` for NVIDIA or automatic device selection, otherwise uses `libx265`. You can specify an ffmpeg encoder such as `libsvtav1` or `ffv1` (lossless) |
 | `rgb.quality` | constant QP for NVENC, CRF otherwise (lower is better); ignored by lossless encoders |
 | `rgb.preset` | empty = per encoder (NVENC `p6`, x265 `fast`, SVT-AV1 `6`) |
 | `rgb.pixelFormat` | `yuv444p10le` (default); `yuv420p10le` for smaller files; `bgr0` with `ffv1` for bit-exact RGB |
@@ -179,6 +211,12 @@ and uses the filtered C2S packets the server processed, along with S2C packets a
 All retained records keep their original timestamps. Translation uses the server protocol and
 writes a format 1 copy.
 
+The reader reuses block buffers and schedules ticks in a single pass with three seconds
+of look-ahead. A torn final block keeps earlier complete blocks. Check
+`problems.recording_warnings` for damaged tails and missing continuations.
+Bad headers, recordings without a loaded world and empty capture intervals are reported as
+failures in `encode-report.json`. The rest of the batch continues.
+
 A worker only ever decodes its own protocol (26.3). Recordings of any other version are first
 translated in the encoder process with **ViaVersion / ViaBackwards** (embedded through ViaLoader),
 the same code that lets real clients join servers of other versions: older recordings go forward,
@@ -234,11 +272,14 @@ sample recordings 99.9 % of frames then get exactly one recorded tick.
 
 The game clock (`Util.getNanos()`, read by the tick timer, every vanilla animation and every
 open-crafter module) is replaced by a virtual clock. While the world loads it follows real time;
-from the moment the recorded client reported its world loaded (`PlayerLoaded`), it is frozen and
+once the recorded client reports `PlayerLoaded` and terrain arrives, it is frozen and
 advanced by exactly one frame period (1/`fps`) per captured frame. Frames render as fast as the GPU
 allows, but ticks, partial ticks, entity interpolation, chunk fade-in, item glint, Hand View and
 every other animation advance at exactly the recorded pace. With `fps` a multiple of 20 every
 frame falls at the same `tickPhase` (`partial_tick` in the frame meta).
+
+Some clients send an early load marker. The worker feeds initial terrain before starting
+the clock and keeps the intervening filtered inputs for the first replay tick.
 
 Because rendering runs ahead of real time, chunk meshes could lag behind (holes the player never
 saw). When packets changed chunks or meshes are pending, the frame is first rendered uncaptured at
@@ -249,6 +290,18 @@ Capture is lossless: the vision sensor waits for the GPU instead of dropping a f
 `FramePublisher` can ask for that), and the episode writer encodes on its own thread.
 
 ## Verified
+
+For format 2, the encoder and recorder readers agreed on all 1,139,242 retained records
+across 40 samples spanning 13 client protocols. The encoder skipped 166,287 raw records.
+Short captures succeeded on 39 samples. One session ended before `PlayerLoaded`.
+The Python episode reader decoded RGB, both flow streams, occlusion and depth at 864×480
+on OpenGL and Vulkan with an RTX 5060, a Ryzen 5 9600X integrated GPU and Mesa software
+rendering. The NVIDIA Vulkan run used the automatic Xvfb fallback.
+
+To rerun the format tests on local data, use
+`./gradlew encoderTest -PsampleRecordings=/path/to/samples --rerun-tasks`.
+The optional test normalizes each sample and reads back the result under
+`build/encoder-test-run/normalized/`. Run `encode` separately for rendering tests.
 
 On the three 1.21.11 sample recordings (61 minutes, 2.9 M packets): translation without a single
 untranslatable packet; zero S2C/C2S decode errors in the client; every frame exactly 50 ms of game

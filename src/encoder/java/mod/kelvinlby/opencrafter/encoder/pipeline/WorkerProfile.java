@@ -1,5 +1,7 @@
 package mod.kelvinlby.opencrafter.encoder.pipeline;
 
+import net.minecraft.SharedConstants;
+
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -7,6 +9,7 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
@@ -25,7 +28,7 @@ final class WorkerProfile {
 	}
 
 	/** Makes {@code gameDir} a fresh copy of {@code profile}, so changes to the profile always apply. */
-	static void prepare(Path profile, Path gameDir) throws IOException {
+	static void prepare(Path profile, Path gameDir, String backend) throws IOException {
 		deleteRecursively(gameDir);
 		Path temp = gameDir.resolveSibling(gameDir.getFileName() + ".tmp");
 		deleteRecursively(temp);
@@ -37,7 +40,7 @@ final class WorkerProfile {
 				}
 			}
 		}
-		forceWindowed(temp.resolve("options.txt"));
+		configureWindow(temp.resolve("options.txt"), backend);
 		Files.move(temp, gameDir);
 	}
 
@@ -45,13 +48,21 @@ final class WorkerProfile {
 	 * The window is created before any mod code runs, from {@code options.txt}: fullscreen would size
 	 * the framebuffer to the display mode instead of the capture size.
 	 */
-	private static void forceWindowed(Path options) throws IOException {
-		if (Files.isRegularFile(options)) {
-			List<String> lines = Files.readAllLines(options).stream()
-				.map(line -> line.startsWith("fullscreen:") ? "fullscreen:false" : line)
-				.toList();
-			Files.write(options, lines);
+	private static void configureWindow(Path options, String backend) throws IOException {
+		List<String> lines = Files.isRegularFile(options) ? Files.readAllLines(options) : new ArrayList<>();
+		lines.removeIf(line -> line.startsWith("fullscreen:") || line.startsWith("onboardAccessibility:")
+			|| line.startsWith("overrideWidth:") || line.startsWith("overrideHeight:"));
+		// A fresh profile otherwise stops at the first-launch prompt, before the title screen.
+		lines.add("fullscreen:false");
+		lines.add("onboardAccessibility:false");
+		if (!backend.equals("profile")) {
+			lines.removeIf(line -> line.startsWith("preferredGraphicsBackend:"));
+			if (lines.stream().noneMatch(line -> line.startsWith("version:"))) {
+				lines.addFirst("version:" + SharedConstants.getCurrentVersion().dataVersion().version());
+			}
+			lines.add("preferredGraphicsBackend:\"" + backend + "\"");
 		}
+		Files.write(options, lines);
 	}
 
 	private static void place(Path entry, Path target) throws IOException {

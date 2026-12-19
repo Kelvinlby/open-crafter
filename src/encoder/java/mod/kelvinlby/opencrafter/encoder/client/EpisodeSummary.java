@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.mojang.blaze3d.systems.RenderSystem;
 import mod.kelvinlby.opencrafter.encoder.format.McrecHeader;
 import mod.kelvinlby.opencrafter.encoder.output.EpisodeWriter;
 import mod.kelvinlby.opencrafter.encoder.pipeline.Job;
@@ -13,6 +14,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.List;
 
 /** {@code episode.json}: what was replayed, how, and what came out. Written last, so its presence means the episode is complete. */
 final class EpisodeSummary {
@@ -22,7 +24,8 @@ final class EpisodeSummary {
 	private EpisodeSummary() {
 	}
 
-	static void write(Job job, McrecHeader header, ReplayStats stats, long s2cDecodeErrors, long c2sDecodeErrors, long gaps, EpisodeWriter episode)
+	static void write(Job job, McrecHeader header, ReplayStats stats, long s2cDecodeErrors, long c2sDecodeErrors, long gaps,
+					  List<String> warnings, EpisodeWriter episode)
 		throws IOException {
 		JsonObject summary = new JsonObject();
 		summary.addProperty("format", "open-crafter-episode/1");
@@ -30,12 +33,16 @@ final class EpisodeSummary {
 		summary.addProperty("source", job.source());
 		summary.add("recording", recordingInfo(header));
 		summary.addProperty("replayed_with", SharedConstants.getCurrentVersion().name());
+		var device = RenderSystem.getDevice().getDeviceInfo();
+		summary.addProperty("renderer", device.name());
+		summary.addProperty("graphics_backend", device.backendName());
 		summary.add("config", GSON.toJsonTree(job.config()));
 		summary.add("stats", GSON.toJsonTree(stats.toMap()));
 		JsonObject problems = new JsonObject();
 		problems.addProperty("s2c_decode_errors", s2cDecodeErrors);
 		problems.addProperty("c2s_decode_errors", c2sDecodeErrors);
 		problems.addProperty("recording_gaps", gaps);
+		problems.add("recording_warnings", GSON.toJsonTree(warnings));
 		summary.add("problems", problems);
 		summary.add("files", GSON.toJsonTree(episode.storedBytes()));
 		Path target = job.outputPath().resolve(FILE);

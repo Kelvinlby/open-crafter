@@ -123,7 +123,7 @@ val encoderWorkerLaunch = tasks.register("encoderWorkerLaunch") {
 
 // The encode command as given (without -Pforce), for the marker a run leaves when the disk fills up.
 fun resumeCommand(): String {
-	val names = listOf("input", "output", "workers", "config", "profile", "display", "retries", "stallMinutes", "reserveGb")
+	val names = listOf("input", "output", "workers", "config", "profile", "gpu", "backend", "display", "retries", "stallMinutes", "reserveGb")
 	val props = names.mapNotNull { name -> providers.gradleProperty(name).orNull?.let { "-P$name=$it" } }
 	return (listOf("cd", rootDir.absolutePath, "&&", "./gradlew", "encode") + props).joinToString(" ")
 }
@@ -151,6 +151,8 @@ tasks.register<JavaExec>("encode") {
 			providers.gradleProperty("workers").orNull?.let { "--workers=$it" },
 			path("config")?.let { "--config=$it" },
 			path("profile")?.let { "--profile=$it" },
+			providers.gradleProperty("gpu").orNull?.let { "--gpu=$it" },
+			providers.gradleProperty("backend").orNull?.let { "--backend=$it" },
 			providers.gradleProperty("display").orNull?.let { "--display=$it" },
 			providers.gradleProperty("retries").orNull?.let { "--retries=$it" },
 			providers.gradleProperty("stallMinutes").orNull?.let { "--stall-minutes=$it" },

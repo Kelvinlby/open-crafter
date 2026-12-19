@@ -2,6 +2,7 @@ package mod.kelvinlby.opencrafter.encoder.client;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -9,9 +10,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class TickScheduleTest {
 	@Test
-	void slidingMinimumLooksBothWays() {
-		long[] values = {5, 3, 8, 1, 9, 7, 6};
-		assertArrayEquals(new long[]{3, 1, 1, 1, 1, 1, 6}, TickSchedule.slidingMinimum(values, 2, 2));
+	void usesTheFastestPacketOnEitherSideAndKeepsFutureTicksQueued() {
+		TickSchedule schedule = new TickSchedule();
+		for (long time : new long[]{110_000, 150_000, 207_000, 260_000}) {
+			schedule.add(new TickGroup(time, List.of()));
+		}
+		assertArrayEquals(new long[]{100_000, 150_000}, times(schedule.takeUntil(199_999)));
+		assertArrayEquals(new long[]{200_000, 250_000}, times(schedule.takeUntil(250_000)));
+		assertEquals(List.of(), schedule.takeUntil(Long.MAX_VALUE));
+	}
+
+	private static long[] times(List<TickGroup> groups) {
+		return groups.stream().mapToLong(TickGroup::micros).toArray();
 	}
 
 	@Test
@@ -23,11 +33,12 @@ class TickScheduleTest {
 			// The client stalls for 1 s before tick 200, then carries on at 20 Hz.
 			sent[k] = 1_000_000 + k * 50_000L + (k >= 200 ? 1_000_000 : 0);
 		}
-		long[] received = new long[ticks];
+		TickSchedule pending = new TickSchedule();
 		for (int k = 0; k < ticks; k++) {
-			received[k] = sent[k] + 20_000 + random.nextInt(40_000);
+			pending.add(new TickGroup(sent[k] + 20_000 + random.nextInt(40_000), List.of()));
 		}
-		long[] schedule = TickSchedule.smoothForTest(received);
+		long[] schedule = times(pending.takeUntil(Long.MAX_VALUE));
+		assertEquals(ticks, schedule.length);
 		for (int k = 1; k < ticks; k++) {
 			long step = schedule[k] - schedule[k - 1];
 			if (k == 200) {

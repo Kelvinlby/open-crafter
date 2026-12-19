@@ -13,6 +13,8 @@ class EncodeConfigTest {
 	@Test
 	void keysLeftOutKeepTheirDefaults() {
 		EncodeConfig config = EncodeConfig.fromJson("{\"sceneFlow\": {\"precision\": \"q16\"}, \"depth\": {\"precision\": \"f32\"}}");
+		assertEquals(864, config.width);
+		assertEquals(480, config.height);
 		assertEquals("q16", config.sceneFlow.precision);
 		assertEquals(64.0, config.sceneFlow.q16Scale);
 		assertEquals(3, config.sceneFlow.zstdLevel);

@@ -41,9 +41,9 @@ public final class EncoderClient implements ClientModInitializer {
 			return;
 		}
 		job = null;
-		WorkerOptions.apply(minecraft, pending.config());
-		CLOCK.install();
 		try {
+			WorkerOptions.apply(minecraft, pending.config());
+			CLOCK.install();
 			ReplaySession.start(pending, minecraft, CLOCK);
 		} catch (IOException | RuntimeException e) {
 			ReplayHooks.fail(e);

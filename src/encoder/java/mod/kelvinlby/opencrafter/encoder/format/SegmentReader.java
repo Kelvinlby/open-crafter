@@ -22,7 +22,10 @@ public final class SegmentReader implements Closeable {
 	private final BlockCodec codec;
 	private final CRC32 crc = new CRC32();
 
-	private byte @Nullable [] block;
+	private final byte[] blockHeader = new byte[McrecFormat.BLOCK_HEADER_BYTES];
+	private byte[] compressed = new byte[0];
+	private byte[] block = new byte[0];
+	private int limit;
 	private int pos;
 	private long time;
 	private boolean firstOfBlock;
@@ -49,13 +52,20 @@ public final class SegmentReader implements Closeable {
 			if (headerLength < 0 || headerLength > 64 << 20) {
 				throw new IOException("Implausible header length " + headerLength + " in " + name);
 			}
-			McrecHeader header = McrecHeader.parse(in.readNBytes(headerLength));
+			byte[] json = in.readNBytes(headerLength);
+			if (json.length != headerLength) {
+				throw new IOException("Truncated header in " + name);
+			}
+			McrecHeader header = McrecHeader.parse(json);
 			int version = header.formatVersion();
 			if (version != McrecFormat.FORMAT_VERSION && version != McrecFormat.FORMAT_VERSION_RAW) {
 				throw new IOException("Unsupported recording format " + version + " in " + name);
 			}
 			return new SegmentReader(name, in, header, BlockCodec.byId(header.codecId()));
-		} catch (IOException | RuntimeException e) {
+		} catch (RuntimeException e) {
+			in.close();
+			throw new IOException("Invalid recording header in " + name, e);
+		} catch (IOException e) {
 			in.close();
 			throw e;
 		}
@@ -85,11 +95,14 @@ public final class SegmentReader implements Closeable {
 			int flags = block[pos++] & 0xFF;
 			long delta = readVarLong();
 			long length = readVarLong();
-			if (length < 0 || length > block.length - pos) {
+			if (length < 0 || length > limit - pos) {
 				throw new IOException("Record runs past its block in " + name);
 			}
 			int start = pos;
 			pos += (int) length;
+			if (delta < 0 || delta > Long.MAX_VALUE - time) {
+				throw new IOException("Invalid time delta in " + name);
+			}
 			time = firstOfBlock ? time : time + delta;
 			firstOfBlock = false;
 			// Raw frames share the delta clock, but their client-protocol bytes never enter replay or Via.
@@ -101,7 +114,7 @@ public final class SegmentReader implements Closeable {
 	}
 
 	private boolean hasRecord() throws IOException {
-		while (block == null || pos >= block.length) {
+		while (pos >= limit) {
 			if (exhausted || !readBlock()) {
 				return false;
 			}
@@ -118,8 +131,8 @@ public final class SegmentReader implements Closeable {
 		if (marker != McrecFormat.BLOCK_MARKER) {
 			return end(marker < 0 ? "no trailer (recording was not closed cleanly)" : "unexpected marker 0x" + Integer.toHexString(marker));
 		}
-		byte[] head = in.readNBytes(McrecFormat.BLOCK_HEADER_BYTES);
-		if (head.length != McrecFormat.BLOCK_HEADER_BYTES) {
+		byte[] head = blockHeader;
+		if (in.readNBytes(head, 0, head.length) != head.length) {
 			return end("torn block header");
 		}
 		int rawLength = readInt(head, 0);
@@ -127,24 +140,33 @@ public final class SegmentReader implements Closeable {
 		if (rawLength < 0 || compressedLength < 0 || rawLength > McrecFormat.MAX_BLOCK_BYTES || compressedLength > McrecFormat.MAX_BLOCK_BYTES) {
 			return end("implausible block lengths");
 		}
-		byte[] compressed = in.readNBytes(compressedLength);
-		if (compressed.length != compressedLength) {
+		if (compressed.length < compressedLength) {
+			compressed = new byte[compressedLength];
+		}
+		if (in.readNBytes(compressed, 0, compressedLength) != compressedLength) {
 			return end("torn block payload");
 		}
-		byte[] raw;
+		// Records own their payloads, so both scratch buffers can be reused across blocks.
+		if (block.length < rawLength) {
+			block = new byte[rawLength];
+		}
 		try {
-			raw = codec.decompress(compressed, rawLength);
+			codec.decompress(compressed, compressedLength, block, rawLength);
 		} catch (IOException e) {
 			return end("corrupt block: " + e.getMessage());
 		}
 		crc.reset();
-		crc.update(raw);
+		crc.update(block, 0, rawLength);
 		if ((int) crc.getValue() != readInt(head, 8)) {
 			return end("block checksum mismatch");
 		}
-		block = raw;
+		long start = readLong(head, 12);
+		if (start < time) {
+			return end("non-monotonic block time");
+		}
 		pos = 0;
-		time = readLong(head, 12);
+		limit = rawLength;
+		time = start;
 		firstOfBlock = true;
 		return true;
 	}
@@ -175,8 +197,8 @@ public final class SegmentReader implements Closeable {
 
 	private long readVarLong() throws IOException {
 		long result = 0;
-		for (int shift = 0; shift < 70; shift += 7) {
-			if (pos >= block.length) {
+		for (int shift = 0; shift < 63; shift += 7) {
+			if (pos >= limit) {
 				throw new IOException("Record header runs past its block in " + name);
 			}
 			int b = block[pos++] & 0xFF;

@@ -35,8 +35,10 @@ class NormalizeSampleRecordingsTest {
 				result.failed(), (System.nanoTime() - started) / 1e9, String.join("\n  ", result.warnings()));
 			assertEquals(0, result.failed(), "untranslatable packets");
 			assertReadsBack(target, nativeProtocol, result.packetsOut());
-			if (ProtocolNormalizer.needsTranslation(recording.reader().header(), nativeProtocol)) {
-				assertIdsRemapped(recording, target);
+			try (RecordingReader reader = recording.reader()) {
+				if (ProtocolNormalizer.needsTranslation(reader.header(), nativeProtocol)) {
+					assertIdsRemapped(recording, target);
+				}
 			}
 		}
 	}

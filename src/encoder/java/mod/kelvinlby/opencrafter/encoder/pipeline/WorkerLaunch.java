@@ -22,7 +22,7 @@ record WorkerLaunch(String java, List<String> jvmArgs, List<String> classpath, S
 	}
 
 	/** The process for one job, in its own game directory, rendering offscreen or into Xvfb. */
-	ProcessBuilder process(Path gameDir, Path jobFile, EncodeConfig config, EncodeOptions.Display display, Path log) {
+	ProcessBuilder process(Path gameDir, Path jobFile, EncodeConfig config, EncodeOptions.Display display, RenderDevice device, Path log) throws IOException {
 		List<String> command = new ArrayList<>();
 		if (display == EncodeOptions.Display.XVFB) {
 			command.addAll(List.of("xvfb-run", "-a", "-s", "-screen 0 " + config.width + "x" + config.height + "x24"));
@@ -38,12 +38,17 @@ record WorkerLaunch(String java, List<String> jvmArgs, List<String> classpath, S
 		ProcessBuilder builder = new ProcessBuilder(command).directory(gameDir.toFile());
 		builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
 		configureDisplay(builder.environment(), display);
+		device.configure(builder.environment());
 		return builder;
 	}
 
 	private static void configureDisplay(Map<String, String> env, EncodeOptions.Display display) {
 		switch (display) {
-			case OFFSCREEN -> env.put("SDL_VIDEO_DRIVER", "offscreen");
+			case OFFSCREEN -> {
+				env.remove("DISPLAY");
+				env.remove("WAYLAND_DISPLAY");
+				env.put("SDL_VIDEO_DRIVER", "offscreen");
+			}
 			case XVFB -> {
 				env.remove("WAYLAND_DISPLAY");
 				env.put("SDL_VIDEO_DRIVER", "x11");

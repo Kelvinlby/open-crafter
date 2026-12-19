@@ -1,5 +1,6 @@
 package mod.kelvinlby.opencrafter.encoder.pipeline;
 
+import mod.kelvinlby.opencrafter.encoder.format.McrecHeader;
 import mod.kelvinlby.opencrafter.encoder.format.Recording;
 
 import java.io.IOException;
@@ -31,9 +32,10 @@ final class SizeEstimate {
 	}
 
 	/** Seconds of the recording the episode will cover (respecting {@code startSeconds} / {@code maxSeconds}). */
-	static double capturedSeconds(Recording recording, EncodeConfig config) throws IOException {
-		double seconds = recording.durationMillis().isPresent()
-			? recording.durationMillis().getAsLong() / 1000.0
+	static double capturedSeconds(Recording recording, McrecHeader header, EncodeConfig config) throws IOException {
+		var duration = recording.durationMillis(header);
+		double seconds = duration.isPresent()
+			? duration.getAsLong() / 1000.0
 			: recording.storedBytes() / MIN_RECORDING_BYTES_PER_SECOND;
 		return capturedSeconds(seconds, config);
 	}

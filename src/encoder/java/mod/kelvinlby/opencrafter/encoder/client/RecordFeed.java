@@ -10,6 +10,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 
 /**
  * The recording as the replay consumes it, on the recorded client's clock:
@@ -18,28 +19,27 @@ import java.util.function.Consumer;
  *   <li>the client's C2S play packets are grouped into its ticks, each due when that tick ran
  *   ({@link TickSchedule}), which is earlier than the server received it, so the feed reads ahead.</li>
  * </ul>
- * C2S records stay raw until applied, when the client has the registries to decode them.
+ * Filtered C2S records stay encoded until the client has the registries to decode them.
  */
 final class RecordFeed implements AutoCloseable {
 	/** How far past the replay time records are read (covers the schedule's look-back on C2S). */
 	private static final long READ_AHEAD_MICROS = 3_000_000;
+	private static final long INITIAL_TERRAIN_MICROS = 1_000_000;
+	private static final int INITIAL_CHUNKS = 9;
 
 	private final RecordingReader reader;
-	private final TickSchedule schedule;
+	private final TickSchedule ticks = new TickSchedule();
 	private final int tickEndId;
 	private final int playerLoadedId;
 	private final long s2cDelayMicros;
 	private final ArrayDeque<Rec> s2c = new ArrayDeque<>();
-	private final ArrayDeque<TickGroup> ticks = new ArrayDeque<>();
-	private List<Rec> building = new ArrayList<>();
+	private final List<Rec> building = new ArrayList<>();
 	private @Nullable Rec next;
-	private int tickIndex;
 	private long loadedMicros = -1;
 	private long gaps;
 
-	RecordFeed(RecordingReader reader, TickSchedule schedule, int tickEndId, int playerLoadedId, long s2cDelayMicros) throws IOException {
+	RecordFeed(RecordingReader reader, int tickEndId, int playerLoadedId, long s2cDelayMicros) throws IOException {
 		this.reader = reader;
-		this.schedule = schedule;
 		this.tickEndId = tickEndId;
 		this.playerLoadedId = playerLoadedId;
 		this.s2cDelayMicros = s2cDelayMicros;
@@ -48,7 +48,7 @@ final class RecordFeed implements AutoCloseable {
 
 	/** Nothing left to read, deliver or apply. */
 	boolean exhausted() {
-		return next == null && s2c.isEmpty() && ticks.isEmpty();
+		return next == null && building.isEmpty() && s2c.isEmpty() && ticks.isEmpty();
 	}
 
 	/** When the recorded client finished loading the world, -1 if not read yet. */
@@ -61,13 +61,47 @@ final class RecordFeed implements AutoCloseable {
 		while (next != null && next.timeMicros() <= micros + READ_AHEAD_MICROS) {
 			take();
 		}
+		if (!building.isEmpty() && (next == null || building.getFirst().timeMicros() <= micros)) {
+			finishTick();
+		}
 	}
 
-	/** Reads records until the recorded client reported its world loaded (or the recording ends). */
-	void readUntilLoaded() throws IOException {
-		while (next != null && loadedMicros < 0) {
-			take();
+	/**
+	 * Feed the bootstrap directly. Via may synthesize PlayerLoaded before even the initial
+	 * position and terrain arrive. Waiting for the client at that point deadlocks until its
+	 * 30 second timeout. Start the replay clock once both the marker and terrain are present.
+	 */
+	void load(Consumer<Rec> sink, IntSupplier chunks) throws IOException {
+		while (next != null) {
+			Rec rec = next;
+			next = reader.next();
+			if (rec.gap()) {
+				gaps++;
+			} else if (!rec.c2s()) {
+				sink.accept(rec);
+			} else if (loadedMicros < 0 && rec.phase() == Phase.PLAY && rec.packetId() == playerLoadedId) {
+				loadedMicros = rec.timeMicros();
+				if (chunks.getAsInt() > 0) {
+					return;
+				}
+			} else if (loadedMicros >= 0 && rec.phase() == Phase.PLAY) {
+				// Apply inputs sent during terrain loading on the first replay tick.
+				collect(rec);
+			}
+			// A section can need its neighbours to mesh. Allow up to one second of the
+			// initial chunk burst for an early marker, without waiting on a short file.
+			int count = chunks.getAsInt();
+			if (loadedMicros >= 0 && count > 0 && (count >= INITIAL_CHUNKS || next == null
+				|| next.timeMicros() - loadedMicros > INITIAL_TERRAIN_MICROS)) {
+				loadedMicros = rec.timeMicros();
+				return;
+			}
 		}
+		throw new IOException(loadedMicros < 0 ? "Recording ended before PlayerLoaded" : "Recording contains no terrain");
+	}
+
+	List<String> warnings() {
+		return reader.warnings();
 	}
 
 	/** Hands every S2C packet the client had received by {@code micros} to {@code sink}, in order. */
@@ -77,27 +111,8 @@ final class RecordFeed implements AutoCloseable {
 		}
 	}
 
-	/** Hands over all S2C packets read so far, regardless of time (while loading). */
-	void deliverAllS2C(Consumer<Rec> sink) {
-		while (!s2c.isEmpty()) {
-			sink.accept(s2c.pollFirst());
-		}
-	}
-
-	/** Recorded ticks that ran no later than {@code micros}, oldest first. */
 	List<TickGroup> takeTicksUntil(long micros) {
-		List<TickGroup> due = new ArrayList<>();
-		while (!ticks.isEmpty() && ticks.peekFirst().micros() <= micros) {
-			due.add(ticks.pollFirst());
-		}
-		return due;
-	}
-
-	/** Forgets recorded ticks from before the world was loaded. */
-	void dropTicksUntil(long micros) {
-		while (!ticks.isEmpty() && ticks.peekFirst().micros() <= micros) {
-			ticks.pollFirst();
-		}
+		return ticks.takeUntil(micros);
 	}
 
 	long gaps() {
@@ -117,15 +132,20 @@ final class RecordFeed implements AutoCloseable {
 	}
 
 	private void collect(Rec rec) {
-		int id = rec.packetId();
+		// Filters and dropped packets can remove tick ends. Bound unfinished input even
+		// when a recording lacks them entirely, and flush the last partial tick at EOF.
+		if (!building.isEmpty() && rec.timeMicros() - building.getFirst().timeMicros() >= 250_000) {
+			finishTick();
+		}
 		building.add(rec);
-		if (id == playerLoadedId && loadedMicros < 0) {
-			loadedMicros = rec.timeMicros();
+		if (rec.packetId() == tickEndId) {
+			finishTick();
 		}
-		if (id == tickEndId) {
-			ticks.addLast(new TickGroup(schedule.micros(tickIndex++), List.copyOf(building)));
-			building = new ArrayList<>();
-		}
+	}
+
+	private void finishTick() {
+		ticks.add(new TickGroup(building.getLast().timeMicros(), List.copyOf(building)));
+		building.clear();
 	}
 
 	@Override

@@ -1,6 +1,7 @@
 package mod.kelvinlby.opencrafter.encoder.format;
 
 import com.github.luben.zstd.Zstd;
+import com.github.luben.zstd.ZstdException;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -32,12 +33,26 @@ public enum BlockCodec {
 		throw new IOException("Unknown block codec " + id);
 	}
 
-	public byte[] decompress(byte[] src, int rawLength) throws IOException {
-		return switch (this) {
-			case NONE -> src;
-			case DEFLATE -> inflate(src, rawLength);
-			case ZSTD -> unzstd(src, rawLength);
-		};
+	void decompress(byte[] src, int length, byte[] out, int rawLength) throws IOException {
+		switch (this) {
+			case NONE -> {
+				if (length != rawLength) {
+					throw new IOException("uncompressed block length mismatch");
+				}
+				System.arraycopy(src, 0, out, 0, length);
+			}
+			case DEFLATE -> inflate(src, length, out, rawLength);
+			case ZSTD -> {
+				try {
+					long written = Zstd.decompressByteArray(out, 0, rawLength, src, 0, length);
+					if (written != rawLength) {
+						throw new IOException("zstd block length mismatch");
+					}
+				} catch (ZstdException e) {
+					throw new IOException("zstd block corrupt", e);
+				}
+			}
+		}
 	}
 
 	public byte[] compress(byte[] src, int length, int level) {
@@ -48,25 +63,14 @@ public enum BlockCodec {
 		};
 	}
 
-	private static byte[] unzstd(byte[] src, int rawLength) throws IOException {
-		byte[] out = new byte[rawLength];
-		long written = Zstd.decompressByteArray(out, 0, rawLength, src, 0, src.length);
-		if (Zstd.isError(written) || written != rawLength) {
-			throw new IOException("zstd block corrupt: " + (Zstd.isError(written) ? Zstd.getErrorName(written) : written + " bytes"));
-		}
-		return out;
-	}
-
-	private static byte[] inflate(byte[] src, int rawLength) throws IOException {
+	private static void inflate(byte[] src, int length, byte[] out, int rawLength) throws IOException {
 		Inflater inflater = new Inflater();
 		try {
-			inflater.setInput(src);
-			byte[] out = new byte[rawLength];
-			int n = inflater.inflate(out);
-			if (n != rawLength) {
+			inflater.setInput(src, 0, length);
+			int n = inflater.inflate(out, 0, rawLength);
+			if (n != rawLength || !inflater.finished()) {
 				throw new IOException("deflate block length mismatch: " + n);
 			}
-			return out;
 		} catch (DataFormatException e) {
 			throw new IOException("deflate block corrupt", e);
 		} finally {

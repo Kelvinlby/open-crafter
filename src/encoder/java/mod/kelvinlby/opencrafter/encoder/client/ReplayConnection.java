@@ -43,6 +43,7 @@ final class ReplayConnection extends Connection {
 	private final boolean serverResourcePacks;
 	private long decodeErrors;
 	private boolean sectionsTouched;
+	private int chunks;
 
 	ReplayConnection(boolean serverResourcePacks) {
 		super(PacketFlow.CLIENTBOUND);
@@ -63,6 +64,10 @@ final class ReplayConnection extends Connection {
 		channel.runPendingTasks();
 	}
 
+	int chunks() {
+		return chunks;
+	}
+
 	long decodeErrors() {
 		return decodeErrors;
 	}
@@ -77,6 +82,11 @@ final class ReplayConnection extends Connection {
 	@Override
 	protected void channelRead0(ChannelHandlerContext ctx, Packet<?> packet) {
 		if (!isLiveLinkOnly(packet)) {
+			if (packet instanceof ClientboundRespawnPacket || packet instanceof ClientboundLoginPacket) {
+				chunks = 0;
+			} else if (packet instanceof ClientboundLevelChunkWithLightPacket) {
+				chunks++;
+			}
 			sectionsTouched |= touchesSections(packet);
 			super.channelRead0(ctx, nativeKnownPacks(packet));
 		}

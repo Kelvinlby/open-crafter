@@ -48,6 +48,8 @@ public final class RecordingReader implements Closeable {
 			}
 			if (current.truncation() != null) {
 				warnings.add(current.name() + ": " + current.truncation());
+			} else if (current.nextSegment() != null && nextSegment == segments.size()) {
+				warnings.add(current.name() + ": missing continuation " + current.nextSegment());
 			}
 			current.close();
 			current = null;

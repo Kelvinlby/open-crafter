@@ -15,12 +15,18 @@ final class VideoEncoders {
 	}
 
 	/** The config with {@code rgb.encoder} resolved, so every worker uses the same encoder. */
-	static EncodeConfig resolve(EncodeConfig config) {
+	static EncodeConfig resolve(EncodeConfig config, RenderDevice device) {
+		if (!config.wants("rgb")) {
+			return config;
+		}
+		if (device.kind().equals("cpu") && config.rgb.encoder.matches(".*_(nvenc|vaapi|qsv|amf|vulkan|videotoolbox)")) {
+			throw new IllegalArgumentException("CPU rendering requires a software RGB encoder or auto");
+		}
 		if (!config.rgb.encoder.equals("auto")) {
 			return config;
 		}
 		EncodeConfig resolved = EncodeConfig.fromJson(config.toJson());
-		resolved.rgb.encoder = works(GPU, config.rgb.pixelFormat) ? GPU : CPU;
+		resolved.rgb.encoder = device.useNvenc() && works(GPU, config.rgb.pixelFormat) ? GPU : CPU;
 		EncoderLog.LOGGER.info("RGB encoder: {} ({})", resolved.rgb.encoder, resolved.rgb.pixelFormat);
 		return resolved;
 	}

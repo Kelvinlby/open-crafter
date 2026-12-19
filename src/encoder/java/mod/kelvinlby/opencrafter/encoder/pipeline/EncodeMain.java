@@ -37,24 +37,26 @@ public final class EncodeMain {
 	public static void main(String[] args) throws Exception {
 		EncodeOptions options;
 		WorkerLaunch launch;
+		RenderDevice device;
 		try {
 			EncodeOptions parsed = EncodeOptions.parse(args);
 			launch = WorkerLaunch.read(parsed.launch());
-			options = parsed.withDefaultProfile(Path.of(launch.profileDir()));
+			device = RenderDevice.resolve(parsed.config().gpu);
+			options = parsed.withDefaultProfile(Path.of(launch.profileDir())).withConfig(VideoEncoders.resolve(parsed.config(), device));
 		} catch (IllegalArgumentException e) {
 			System.err.println(e.getMessage());
 			System.exit(2);
 			return;
 		}
-		System.exit(run(options.withConfig(VideoEncoders.resolve(options.config())), launch) ? 0 : 1);
+		EncoderLog.LOGGER.info("Worker renderer: {}", device);
+		System.exit(run(options, launch, device) ? 0 : 1);
 	}
 
-	private static boolean run(EncodeOptions options, WorkerLaunch launch) throws IOException, InterruptedException {
+	private static boolean run(EncodeOptions options, WorkerLaunch launch, RenderDevice device) throws IOException, InterruptedException {
 		SharedConstants.tryDetectVersion();
 		Path output = options.output().toAbsolutePath();
 		Path work = output.resolve(WORK_DIR);
 		Files.createDirectories(work);
-		ViaRuntime.ensureStarted(work.resolve("via"));
 		List<Path> recordings = RecordingScanner.find(options.inputs());
 		RunReport report = new RunReport();
 		report.planned(recordings.size());
@@ -67,11 +69,10 @@ public final class EncodeMain {
 		ExecutorService translators = Executors.newFixedThreadPool(Math.max(1, Runtime.getRuntime().availableProcessors() / 4));
 		Set<String> names = new HashSet<>();
 		for (Path source : recordings) {
-			Recording recording = Recording.open(source);
-			String name = uniqueName(names, recording.baseName());
+			String name = uniqueName(names, Recording.baseName(source));
 			translators.submit(() -> {
 				try {
-					prepare(recording, name, output, work, options, report).ifPresent(scheduler::add);
+					prepare(source, name, output, work, options, report).ifPresent(scheduler::add);
 				} finally {
 					if (preparing.decrementAndGet() == 0) {
 						scheduler.doneAdding();
@@ -83,7 +84,7 @@ public final class EncodeMain {
 			scheduler.doneAdding();
 		}
 		translators.shutdown();
-		new WorkerPool(options, launch, work, report, scheduler).run();
+		new WorkerPool(options, launch, device, work, report, scheduler).run();
 		translators.awaitTermination(1, TimeUnit.MINUTES);
 		reportLeftOver(scheduler, report);
 		report.write(output);
@@ -103,16 +104,24 @@ public final class EncodeMain {
 	}
 
 	/** The job for one recording, translating it first if it was recorded with another protocol. */
-	private static Optional<JobScheduler.Planned> prepare(Recording recording, String name, Path output, Path work, EncodeOptions options,
+	private static Optional<JobScheduler.Planned> prepare(Path input, String name, Path output, Path work, EncodeOptions options,
 														  RunReport report) {
 		Path episode = output.resolve(name);
-		String source = recording.path().toAbsolutePath().toString();
+		String source = input.toAbsolutePath().toString();
 		try {
+			if (name.isBlank() || name.equals(".") || name.equals("..") || name.equals(WORK_DIR)) {
+				throw new IOException("Invalid episode name for " + source);
+			}
 			if (!clearForEncoding(episode, name, options, report)) {
 				return Optional.empty();
 			}
-			double seconds = SizeEstimate.capturedSeconds(recording, options.config());
-			Path playable = nativeRecording(recording, work.resolve("native").resolve(name + ".mcrec"));
+			Recording recording = Recording.open(input);
+			McrecHeader header;
+			try (RecordingReader reader = recording.reader()) {
+				header = reader.header();
+			}
+			double seconds = SizeEstimate.capturedSeconds(recording, header, options.config());
+			Path playable = nativeRecording(recording, header, work, name);
 			Job job = new Job(name, playable.toString(), source, episode.toString(), options.config());
 			return Optional.of(new JobScheduler.Planned(job, seconds));
 		} catch (Exception e) {
@@ -144,19 +153,17 @@ public final class EncodeMain {
 		return true;
 	}
 
-	private static Path nativeRecording(Recording recording, Path translated) throws IOException {
+	private static Path nativeRecording(Recording recording, McrecHeader header, Path work, String name) throws IOException {
 		int nativeProtocol = SharedConstants.getProtocolVersion();
-		McrecHeader header;
-		try (RecordingReader reader = recording.reader()) {
-			header = reader.header();
-		}
 		if (!ProtocolNormalizer.needsTranslation(header, nativeProtocol)) {
 			return recording.path();
 		}
+		Path translated = work.resolve("native").resolve(name + ".mcrec");
 		if (Files.isRegularFile(translated) && Files.getLastModifiedTime(translated).compareTo(Files.getLastModifiedTime(recording.path())) > 0) {
 			return translated;
 		}
 		long started = System.nanoTime();
+		ViaRuntime.ensureStarted(work.resolve("via"));
 		ProtocolNormalizer.Result result = ProtocolNormalizer.normalize(recording, translated, nativeProtocol, SharedConstants.getCurrentVersion().name());
 		EncoderLog.LOGGER.info("Translated {} from {} ({} packets, {} untranslatable) in {} s", recording.baseName(), header.minecraftVersion(),
 			result.packetsIn(), result.failed(), Math.round((System.nanoTime() - started) / 1e9));

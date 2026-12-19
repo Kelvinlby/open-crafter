@@ -26,8 +26,12 @@ public final class EncodeConfig {
 	 */
 	public double tickPhase = 0.5;
 	/** Framebuffer size in pixels. */
-	public int width = 854;
+	public int width = 864;
 	public int height = 480;
+	/** Linux worker renderer: auto, discrete, integrated, cpu or a PCI address. */
+	public String gpu = "auto";
+	/** Use the profile setting unless a specific Minecraft backend is requested. */
+	public String backend = "profile";
 	/** Vision streams to capture, any of {@link #STREAMS}. */
 	public List<String> streams = new ArrayList<>(List.of("rgb"));
 	public Rgb rgb = new Rgb();
@@ -112,6 +116,21 @@ public final class EncodeConfig {
 
 	/** Fails early, before any worker starts, on settings no worker could encode. */
 	public EncodeConfig validated() {
+		if (!List.of("profile", "opengl", "vulkan").contains(backend)) {
+			throw new IllegalArgumentException("Choose profile, opengl or vulkan for the backend");
+		}
+		if (width <= 0 || height <= 0 || (long) width * height > Integer.MAX_VALUE / 12) {
+			throw new IllegalArgumentException("Invalid capture dimensions " + width + "x" + height);
+		}
+		if (!Double.isFinite(fps) || fps <= 0 || frameNanos() < 1000) {
+			throw new IllegalArgumentException("Invalid capture rate " + fps);
+		}
+		if (!Double.isFinite(startSeconds) || !Double.isFinite(maxSeconds) || startSeconds < 0 || maxSeconds < 0) {
+			throw new IllegalArgumentException("Capture start and duration must be finite and non-negative");
+		}
+		if (streams.isEmpty() || streams.stream().distinct().count() != streams.size()) {
+			throw new IllegalArgumentException("Choose at least one stream and list each stream only once");
+		}
 		for (String stream : streams) {
 			if (!STREAMS.contains(stream)) {
 				String hint = stream.equals("flow") ? " (renamed to optical_flow)" : "";
