@@ -2,6 +2,7 @@ package mod.kelvinlby.opencrafter.encoder.format;
 
 import com.google.gson.JsonObject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -9,12 +10,55 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The 26.3 recorder's layout: one file per recording, continued by {@code _sN} files after a size split. */
 class RecordingLayoutTest {
+	@Test
+	void skipsRawFramesButKeepsTheSharedClockAndGaps(@TempDir Path dir) throws IOException {
+		Path file = dir.resolve("mixed.mcrec");
+		JsonObject json = new JsonObject();
+		json.addProperty("formatVersion", 2);
+		json.addProperty("rawC2S", true);
+		json.addProperty("rawProtocolVersion", 774);
+		json.addProperty("serverProtocolVersion", 777);
+		int rawPlay = 0x20 | McrecFormat.FLAG_C2S | Phase.PLAY.ordinal() << McrecFormat.PHASE_SHIFT;
+		try (SegmentWriter writer = new SegmentWriter(file, new McrecHeader(json))) {
+			// Fill one block entirely with raw data, then start the next with a raw frame too.
+			writer.write(new Rec(rawPlay, 100, new byte[1 << 20]));
+			writer.write(new Rec(rawPlay, 200, new byte[]{0x0d}));
+			writer.write(Rec.packet(true, Phase.PLAY, 210, new byte[]{0x0d}));
+			writer.write(new Rec(rawPlay, 300, new byte[]{0x42})); // dropped before processing
+			writer.write(new Rec(McrecFormat.FLAG_GAP, 350, new byte[]{1, 7}));
+			writer.write(Rec.packet(false, Phase.PLAY, 500, new byte[]{0x23}));
+			writer.write(new Rec(rawPlay, 600, new byte[]{0x01}));
+		}
+
+		List<Rec> records = readAll(Recording.open(file));
+		assertEquals(List.of(210L, 350L, 500L), records.stream().map(Rec::timeMicros).toList());
+		assertTrue(records.getFirst().c2s());
+		assertEquals(0x0d, records.getFirst().packetId());
+		assertTrue(records.get(1).gap());
+		assertArrayEquals(new byte[]{1, 7}, records.get(1).data());
+		assertFalse(records.getLast().c2s());
+		assertEquals(0x23, records.getLast().packetId());
+	}
+
+	@Test
+	void rejectsUnknownFormatVersions(@TempDir Path dir) throws IOException {
+		Path file = dir.resolve("future.mcrec");
+		JsonObject json = new JsonObject();
+		json.addProperty("formatVersion", 3);
+		try (SegmentWriter writer = new SegmentWriter(file, new McrecHeader(json))) {
+			writer.write(Rec.packet(false, Phase.PLAY, 0, new byte[]{1}));
+		}
+		assertThrows(IOException.class, () -> readAll(Recording.open(file)));
+	}
+
 	@Test
 	void readsAFileAndItsContinuationsAsOneStream() throws IOException {
 		Path dir = Files.createDirectories(Path.of("layout")).toAbsolutePath();

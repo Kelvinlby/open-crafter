@@ -37,7 +37,7 @@ public final class McrecHeader {
 		return intOr("formatVersion", McrecFormat.FORMAT_VERSION);
 	}
 
-	/** Protocol number of the stored packet bytes. */
+	/** Protocol of the processed packets returned by the reader. */
 	public int protocolVersion() {
 		return intOr("serverProtocolVersion", intOr("protocolVersion", -1));
 	}
@@ -67,7 +67,7 @@ public final class McrecHeader {
 		return intOr("codecId", McrecFormat.CODEC_NONE);
 	}
 
-	/** Leading records copied from the connection's bootstrap (26.3 recorder only; 0 otherwise). */
+	/** Leading bootstrap records on disk, including any raw frames skipped by the reader. */
 	public int bootstrapRecords() {
 		return intOr("bootstrapRecords", 0);
 	}

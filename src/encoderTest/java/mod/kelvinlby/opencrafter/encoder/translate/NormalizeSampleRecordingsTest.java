@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Translates real recordings ({@code -PsampleRecordings=DIR}) and reads the result back. */
@@ -68,6 +69,10 @@ class NormalizeSampleRecordingsTest {
 	private static void assertReadsBack(Path normalized, int nativeProtocol, long expectedPackets) throws IOException {
 		try (RecordingReader reader = Recording.open(normalized).reader()) {
 			McrecHeader header = reader.header();
+			assertEquals(1, header.formatVersion());
+			assertFalse(header.json().has("rawC2S"));
+			assertFalse(header.json().has("rawProtocolVersion"));
+			assertFalse(header.json().has("rawProtocolTable"));
 			assertEquals(nativeProtocol, header.protocolVersion());
 			long packets = 0;
 			long lastTime = 0;

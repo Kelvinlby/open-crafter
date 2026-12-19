@@ -174,6 +174,11 @@ integer bit pattern, then byte planes low to high) and `bits` (numpy `packbits` 
 
 ### Versions
 
+The encoder reads `.mcrec` formats 1 and 2. In format 2 it skips raw client frames (flag `0x20`)
+and uses the filtered C2S packets the server processed, along with S2C packets and gap markers.
+All retained records keep their original timestamps. Translation uses the server protocol and
+writes a format 1 copy.
+
 A worker only ever decodes its own protocol (26.3). Recordings of any other version are first
 translated in the encoder process with **ViaVersion / ViaBackwards** (embedded through ViaLoader),
 the same code that lets real clients join servers of other versions: older recordings go forward,

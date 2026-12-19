@@ -50,8 +50,9 @@ public final class SegmentReader implements Closeable {
 				throw new IOException("Implausible header length " + headerLength + " in " + name);
 			}
 			McrecHeader header = McrecHeader.parse(in.readNBytes(headerLength));
-			if (header.formatVersion() > McrecFormat.FORMAT_VERSION) {
-				throw new IOException("Recording format " + header.formatVersion() + " is newer than this reader: " + name);
+			int version = header.formatVersion();
+			if (version != McrecFormat.FORMAT_VERSION && version != McrecFormat.FORMAT_VERSION_RAW) {
+				throw new IOException("Unsupported recording format " + version + " in " + name);
 			}
 			return new SegmentReader(name, in, header, BlockCodec.byId(header.codecId()));
 		} catch (IOException | RuntimeException e) {
@@ -78,24 +79,34 @@ public final class SegmentReader implements Closeable {
 		return nextSegment;
 	}
 
-	/** The next record, or null at the end of the segment. */
+	/** The next server-protocol packet or gap, or null at the end of the segment. */
 	public @Nullable Rec next() throws IOException {
-		while (block == null || pos >= block.length) {
-			if (exhausted || !readBlock()) {
-				return null;
+		while (hasRecord()) {
+			int flags = block[pos++] & 0xFF;
+			long delta = readVarLong();
+			long length = readVarLong();
+			if (length < 0 || length > block.length - pos) {
+				throw new IOException("Record runs past its block in " + name);
+			}
+			int start = pos;
+			pos += (int) length;
+			time = firstOfBlock ? time : time + delta;
+			firstOfBlock = false;
+			// Raw frames share the delta clock, but their client-protocol bytes never enter replay or Via.
+			if ((flags & McrecFormat.FLAG_RAW) == 0) {
+				return new Rec(flags, time, Arrays.copyOfRange(block, start, pos));
 			}
 		}
-		int flags = block[pos++] & 0xFF;
-		long delta = readVarLong();
-		int length = (int) readVarLong();
-		if (length < 0 || pos + length > block.length) {
-			throw new IOException("Record runs past its block in " + name);
+		return null;
+	}
+
+	private boolean hasRecord() throws IOException {
+		while (block == null || pos >= block.length) {
+			if (exhausted || !readBlock()) {
+				return false;
+			}
 		}
-		byte[] data = Arrays.copyOfRange(block, pos, pos + length);
-		pos += length;
-		time = firstOfBlock ? time : time + delta;
-		firstOfBlock = false;
-		return new Rec(flags, time, data);
+		return true;
 	}
 
 	private boolean readBlock() throws IOException {

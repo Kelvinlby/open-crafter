@@ -1,6 +1,7 @@
 package mod.kelvinlby.opencrafter.encoder.translate;
 
 import com.google.gson.JsonObject;
+import mod.kelvinlby.opencrafter.encoder.format.McrecFormat;
 import mod.kelvinlby.opencrafter.encoder.format.McrecHeader;
 import mod.kelvinlby.opencrafter.encoder.format.Phase;
 import mod.kelvinlby.opencrafter.encoder.format.Rec;
@@ -107,6 +108,15 @@ public final class ProtocolNormalizer {
 		json.remove("serverPacketVersion");
 		// The id table names the recorded protocol's packets; it no longer matches the bytes.
 		json.remove("protocolTable");
+		// The translated file contains only server-protocol packets. The source bootstrap count
+		// includes raw frames and cannot describe the rewritten stream.
+		if (original.formatVersion() == McrecFormat.FORMAT_VERSION_RAW) {
+			json.addProperty("formatVersion", McrecFormat.FORMAT_VERSION);
+			json.remove("rawC2S");
+			json.remove("rawProtocolVersion");
+			json.remove("rawProtocolTable");
+			json.remove("bootstrapRecords");
+		}
 		return header;
 	}
 
