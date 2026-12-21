@@ -89,6 +89,11 @@ public final class SegmentReader implements Closeable {
 		return nextSegment;
 	}
 
+	/** Session clock including skipped raw frames, after reading to the end. */
+	public long lastMicros() {
+		return time;
+	}
+
 	/** The next server-protocol packet or gap, or null at the end of the segment. */
 	public @Nullable Rec next() throws IOException {
 		while (hasRecord()) {

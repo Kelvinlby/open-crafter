@@ -163,6 +163,23 @@ tasks.register<JavaExec>("encode") {
 	}
 }
 
+// Analyze the packet stream without starting a client or rendering frames.
+tasks.register<JavaExec>("filterRecordings") {
+	description = "Selects gameplay clips from finalized 26.3 connection recordings."
+	group = "encoder"
+	classpath = encoder.runtimeClasspath
+	mainClass = "mod.kelvinlby.opencrafter.encoder.quality.QualityMain"
+	maxHeapSize = "4g"
+	fun path(name: String) = providers.gradleProperty(name).orNull?.let { file(it).absolutePath }
+	val input = path("input")
+	val output = path("output")
+	if (input != null && output != null) {
+		args(input, output, path("qualityCache") ?: "$output.cache", providers.gradleProperty("workers").getOrElse("2"))
+	} else {
+		doFirst { throw GradleException("Give -Pinput=<packets folder> and -Poutput=<new folder>") }
+	}
+}
+
 val encoderTests = tasks.register<Test>("encoderTest") {
 	description = "Tests of the recording encoder (not part of the mod)."
 	group = "verification"

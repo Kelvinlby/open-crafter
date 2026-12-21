@@ -6,6 +6,64 @@ frame. It is a development tool. It is **not part of the mod**: its code lives i
 set (`src/encoder`) and is its own Fabric mod (`open-crafter-encoder`), loaded only by the
 encoder's worker clients, and the mod jar never contains it.
 
+## Selecting training clips from AnarchyMC
+
+Run the filter against the finalized packet folder. It needs Java 25 and reads the 26.3
+server protocol (777), including Via-translated clients. No Minecraft client starts.
+
+```bash
+./gradlew filterRecordings -Pinput=/mnt/Dataset/AnarchyMC/packets \
+  -Poutput=/mnt/Dataset/AnarchyMC/filtered -PqualityCache="$HOME/.cache/opencrafter/anarchy" -Pworkers=2
+./gradlew encode -Pinput=/mnt/Dataset/AnarchyMC/filtered/clips.jsonl -Poutput=/path/to/episodes
+```
+
+Use a **new output directory** for each snapshot. The filter only reads the source tree.
+It scans finalized `.mcrec` files, checks the segment chain and block integrity, and skips
+unfinished files. It never edits or moves the originals. The gzip cache (by default
+`<output>.cache`) includes position and activity summaries. Keep it private. Reuse the
+cache with the same append-only source and a new output path to include later downloads.
+Use a fresh cache after changing packet extraction or replacing source files in place.
+
+| Output | Use |
+|---|---|
+| `clips.jsonl` | Full selection. Each line names a source, connection and interval `[startMicros, endMicros)` on the same clock as `replay.recording_micros`. |
+| `whole/` | Symlinks to just the recordings that pass for the full playable duration. These are already included in the clip list. |
+| `audit.jsonl` | One row per source recording with a rejection reason or all kept and rejected intervals. Time before the first interval is loading. |
+| `summary.json` | Counts and disjoint durations in microseconds. Damaged files without a readable duration contribute zero time. |
+
+The encoder replays from the beginning to restore world state and writes **one episode per
+clip**. Long recordings with many cuts require repeated replay. Use `startSeconds: 0` with
+a clip list. An optional `maxSeconds` caps each clip. Source paths in generated lists
+are absolute. Relative paths in hand-edited lists resolve beside the list.
+
+### Filtering rules
+
+The last observed timestamp across a `connectionId` must reach 120 seconds. A death,
+dimension change or size split does not restart the timer. Missing later files may make
+a connection look short until the next snapshot. Recording IDs are deduplicated.
+A bad bootstrap, gap, unreadable segment, missing world or death before load excludes
+the recording. Selection starts at PlayerLoaded and ends at death or the last packet.
+
+The remaining rules are heuristics for training quality. They use one-second bins of
+processed inputs, including vehicles, and ignore chat, network housekeeping and raw
+client frames. They make decisions about intervals, never about player identities.
+
+- Cut 30 consecutive quiet seconds or an entirely quiet clip. A quiet second has less
+  than 0.08 blocks of travel, less than one degree of turn and no key changes or actions.
+  Stationary camera work and varied inventory clicks can still qualify.
+- Check 60-second windows every five seconds for fixed travel, repeated actions, sparse
+  timer-like bursts and looping routes. Check longer routes over 180 seconds as well.
+  A route needs at least three cycles with 90% of sampled positions within one block
+  of the previous cycle. Regular actions match the mean rate within 20% or half a
+  packet in at least 51 of 60 seconds, with little movement, turning or action variety.
+- Exclude missing tick seconds, movement discontinuities (over 150 blocks or at least
+  four server position corrections in a second), sustained rates outside 10–30 ticks/s,
+  unresponsive controls, and at least 45 seconds per minute of extreme camera turns
+  (over 720 degrees/s) or action traffic (at least 40 packets/s).
+- Drop leftover intervals shorter than five seconds. Each instant is charged to a single
+  reason. Repetitive legitimate play can be flagged, and automation that varies its
+  timing can pass. Use the audit when adjusting thresholds.
+
 ## Running it
 
 ```bash
@@ -14,7 +72,7 @@ encoder's worker clients, and the mod jar never contains it.
 
 | Property | Default | |
 |---|---|---|
-| `-Pinput` | | a recording (`.tar` session, `.mcrec`/`.mcrec.part` file, session folder) or a folder searched recursively |
+| `-Pinput` | | a `clips.jsonl` selection, a recording (`.tar` session, `.mcrec`/`.mcrec.part` file, session folder) or a folder searched recursively |
 | `-Poutput` | | one episode folder per recording is written here |
 | `-Pworkers` | cores / 3, at most 4 | worker clients running at once |
 | `-Pconfig` | built-in defaults | capture settings, a JSON file (below) |

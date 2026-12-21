@@ -57,7 +57,10 @@ public final class EncodeMain {
 		Path output = options.output().toAbsolutePath();
 		Path work = output.resolve(WORK_DIR);
 		Files.createDirectories(work);
-		List<Path> recordings = RecordingScanner.find(options.inputs());
+		List<RecordingScanner.Input> recordings = RecordingScanner.inputs(options.inputs());
+		if (options.config().startSeconds > 0 && recordings.stream().anyMatch(input -> input.clip() != null)) {
+			throw new IOException("A clip list already specifies start times. Set startSeconds to zero.");
+		}
 		RunReport report = new RunReport();
 		report.planned(recordings.size());
 		EncoderLog.LOGGER.info("{} recordings, {} workers ({}), profile {}", recordings.size(), options.workers(),
@@ -68,8 +71,8 @@ public final class EncodeMain {
 		AtomicInteger preparing = new AtomicInteger(recordings.size());
 		ExecutorService translators = Executors.newFixedThreadPool(Math.max(1, Runtime.getRuntime().availableProcessors() / 4));
 		Set<String> names = new HashSet<>();
-		for (Path source : recordings) {
-			String name = uniqueName(names, Recording.baseName(source));
+		for (var source : recordings) {
+			String name = uniqueName(names, source.name());
 			translators.submit(() -> {
 				try {
 					prepare(source, name, output, work, options, report).ifPresent(scheduler::add);
@@ -104,8 +107,9 @@ public final class EncodeMain {
 	}
 
 	/** The job for one recording, translating it first if it was recorded with another protocol. */
-	private static Optional<JobScheduler.Planned> prepare(Path input, String name, Path output, Path work, EncodeOptions options,
+	private static Optional<JobScheduler.Planned> prepare(RecordingScanner.Input selection, String name, Path output, Path work, EncodeOptions options,
 														  RunReport report) {
+		Path input = selection.path();
 		Path episode = output.resolve(name);
 		String source = input.toAbsolutePath().toString();
 		try {
@@ -120,9 +124,19 @@ public final class EncodeMain {
 			try (RecordingReader reader = recording.reader()) {
 				header = reader.header();
 			}
-			double seconds = SizeEstimate.capturedSeconds(recording, header, options.config());
+			double seconds;
+			var clip = selection.clip();
+			if (clip == null) {
+				seconds = SizeEstimate.capturedSeconds(recording, header, options.config());
+			} else {
+				if (!header.json().has("connectionId") || !clip.connection().equals(header.json().get("connectionId").getAsString())
+					|| clip.startMicros() < header.segmentStartMicros()) {
+					throw new IOException("Clip does not match the recording");
+				}
+				seconds = SizeEstimate.capturedSeconds((clip.endMicros() - clip.startMicros()) / 1e6, options.config());
+			}
 			Path playable = nativeRecording(recording, header, work, name);
-			Job job = new Job(name, playable.toString(), source, episode.toString(), options.config());
+			Job job = new Job(name, playable.toString(), source, episode.toString(), options.config(), clip);
 			return Optional.of(new JobScheduler.Planned(job, seconds));
 		} catch (Exception e) {
 			report.failed(name, source, "could not prepare: " + e.getMessage());

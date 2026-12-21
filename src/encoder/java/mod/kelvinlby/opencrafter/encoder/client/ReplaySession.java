@@ -217,6 +217,11 @@ public final class ReplaySession {
 		if (capturingThisLoop) {
 			stats.onFrameCaptured();
 			logProgressEvery(PROGRESS_FRAMES);
+		} else if (stage == Stage.PLAYING && !frameDue && elapsedNanos > 0) {
+			labels.clearFrame();
+			if (frameNumber % PROGRESS_FRAMES == 0) {
+				EncoderLog.LOGGER.info("{}: seeking at {} s", job.name(), Math.round(replayMicros / 1e6));
+			}
 		}
 		// The loading iteration can consume the final record. Still render the first frame.
 		if (stage == Stage.PLAYING && elapsedNanos > 0 && !frameDue && replayFinished()) {
@@ -271,7 +276,7 @@ public final class ReplaySession {
 	 */
 	private void stepPlaying() {
 		if (frameDue && (settler.allSectionsMeshed(minecraft) || settleRenders >= config.chunkSettleFrames)) {
-			capturingThisLoop = frameNumber > skipFrames;
+			capturingThisLoop = selectedFrame();
 			frameDue = false;
 			settleRenders = 0;
 			return;
@@ -286,8 +291,12 @@ public final class ReplaySession {
 		if (config.chunkSettleFrames > 0 && meshesPending) {
 			frameDue = true;
 		} else {
-			capturingThisLoop = frameNumber > skipFrames;
+			capturingThisLoop = selectedFrame();
 		}
+	}
+
+	private boolean selectedFrame() {
+		return frameNumber > skipFrames && (job.clip() == null || job.clip().contains(replayMicros));
 	}
 
 	private void advanceFrame() {
@@ -305,7 +314,8 @@ public final class ReplaySession {
 	}
 
 	private boolean replayFinished() {
-		return feed.exhausted() || stats.framesCaptured() >= captureFrames;
+		return feed.exhausted() || stats.framesCaptured() >= captureFrames
+			|| (job.clip() != null && replayMicros >= job.clip().endMicros());
 	}
 
 	private void beginDraining() {

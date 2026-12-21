@@ -52,9 +52,14 @@ final class ReplayLabels {
 		labels.put("pitch", pitch);
 		labels.put("hotbar", hotbar);
 		labels.put("events", List.copyOf(events));
+		clearFrame();
+		return labels;
+	}
+
+	/** Keep currently held keys, view and hotbar, but never label a frame with skipped actions. */
+	void clearFrame() {
 		events.clear();
 		ticks = 0;
-		return labels;
 	}
 
 	private void onPacket(Packet<?> packet) {

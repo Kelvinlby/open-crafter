@@ -115,7 +115,7 @@ class JobSchedulerTest {
 	}
 
 	private static JobScheduler.Planned planned(String name, double seconds) {
-		Job job = new Job(name, name + ".mcrec", name + ".tar", Path.of("out", name).toString(), new EncodeConfig());
+		Job job = new Job(name, name + ".mcrec", name + ".tar", Path.of("out", name).toString(), new EncodeConfig(), null);
 		return new JobScheduler.Planned(job, seconds);
 	}
 }

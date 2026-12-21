@@ -32,6 +32,7 @@ final class EpisodeSummary {
 		summary.addProperty("name", job.name());
 		summary.addProperty("source", job.source());
 		summary.add("recording", recordingInfo(header));
+		if (job.clip() != null) summary.add("clip", GSON.toJsonTree(job.clip()));
 		summary.addProperty("replayed_with", SharedConstants.getCurrentVersion().name());
 		var device = RenderSystem.getDevice().getDeviceInfo();
 		summary.addProperty("renderer", device.name());
