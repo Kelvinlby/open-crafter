@@ -35,8 +35,11 @@ final class QualityFilter {
 		}
 		for (int i = 180; i <= count; i = Math.min(count, i + 15)) {
 			List<Sample> route = samples.subList(i - 180, i);
-			if (route.stream().filter(s -> s.path > 0.15).count() >= 120 && revisitsPath(route, 21)) {
-				mark(labels, i - 180, i, "repeated_path");
+			if (repeatedTask(route)) {
+				mark(labels, i - 180, i, "repeated_actions");
+			} else if (route.stream().filter(s -> s.path > 0.15).count() >= 120) {
+				if (revisitsPath(route, 21)) mark(labels, i - 180, i, "repeated_path");
+				else if (periodicSpeed(route)) mark(labels, i - 180, i, "speed_cycle");
 			}
 			if (i == count) break;
 		}
@@ -101,7 +104,7 @@ final class QualityFilter {
 			turn += s.turn;
 		}
 		if (ticks < 600 || ticks > 1800) return "abnormal_tick_rate";
-		if (spinning >= 45) return "camera_spin";
+		if (spinning >= 45 || constantTurn(window)) return "camera_spin";
 		if (flood >= 45) return "action_flood";
 		int variety = Integer.bitCount(kinds);
 		boolean stationary = path < 3;
@@ -118,7 +121,78 @@ final class QualityFilter {
 		if (displacement < path * 0.25 && (actions <= 4 || variety <= 2) && revisitsPath(window, 1)) {
 			return "repeated_path";
 		}
+		if (moving >= 55 && periodicSpeed(window)) return "speed_cycle";
 		return null;
+	}
+
+	/** A stationary farm can have variable aim and timing. During travel require both
+	 * a dominant action combination and a regular cadence. Leave menu work alone. */
+	private static boolean repeatedTask(List<Sample> route) {
+		int active = 0, moving = 0, dominant = 0;
+		int[] counts = new int[256];
+		double path = 0;
+		for (Sample s : route) {
+			path += s.path;
+			if (s.path > 0.15) moving++;
+			if (s.actions == 0) continue;
+			active++;
+			if (++counts[s.kinds] > counts[dominant]) dominant = s.kinds;
+		}
+		if (active < 30 || dominant == 0 || dominant == 128 || counts[dominant] < 0.9 * active) return false;
+		if (moving <= 10 && active >= 60) return true;
+		if (path < 1800 || moving < 165) return false;
+		int last = -1, regular = 0;
+		double period = 180.0 / active;
+		for (int i = 0; i < route.size(); i++) {
+			if (route.get(i).actions == 0) continue;
+			if (last >= 0 && Math.abs(i - last - period) <= 1) regular++;
+			last = i;
+		}
+		return regular >= 0.9 * (active - 1);
+	}
+
+	/** Compare degrees per tick to tolerate network jitter at one-second boundaries. */
+	private static boolean constantTurn(List<Sample> window) {
+		double[] rates = new double[window.size()];
+		for (int i = 0; i < window.size(); i++) {
+			Sample s = window.get(i);
+			rates[i] = s.turn / Math.max(1, s.ticks);
+		}
+		Arrays.sort(rates);
+		double median = rates[rates.length / 2];
+		return median >= 1 && rates[5] >= median * 0.95 && rates[rates.length - 6] <= median * 1.05;
+	}
+
+	/** Repeated acceleration cycles can cover new terrain on each pass. Require a trough
+	 * before the autocorrelation peak so that a single gradual speed change cannot qualify. */
+	private static boolean periodicSpeed(List<Sample> route) {
+		int n = route.size();
+		double[] speed = new double[n];
+		double sum = 0;
+		for (int i = 0; i < n; i++) {
+			speed[i] = route.get(i).path;
+			sum += speed[i];
+		}
+		double mean = sum / n;
+		if (mean < 2) return false;
+		double energy = 0;
+		for (int i = 0; i < n; i++) {
+			speed[i] -= mean;
+			energy += speed[i] * speed[i];
+		}
+		if (energy < n * Math.pow(0.15 * mean, 2)) return false;
+		boolean trough = false;
+		for (int lag = 1; lag <= n / 3; lag++) {
+			double product = 0, power = 0;
+			for (int i = lag; i < n; i++) {
+				double a = speed[i], b = speed[i - lag];
+				product += a * b;
+				power += a * a + b * b;
+			}
+			if (product <= 0) trough = true;
+			if (lag >= 3 && trough && 2 * product > 0.85 * power) return true;
+		}
+		return false;
 	}
 
 	/** Mostly idle except for at least three equally spaced bursts of input or movement. */

@@ -54,8 +54,13 @@ client frames. They make decisions about intervals, never about player identitie
 - Check 60-second windows every five seconds for fixed travel, repeated actions, sparse
   timer-like bursts and looping routes. Check longer routes over 180 seconds as well.
   A route needs at least three cycles with 90% of sampled positions within one block
-  of the previous cycle. Regular actions match the mean rate within 20% or half a
+  of the previous cycle. Repeated acceleration cycles can also qualify on new terrain
+  when speed varies by at least 15% of its mean and normalized autocorrelation exceeds
+  0.85 after a trough. Constant camera turns of at least one degree per tick qualify
+  when the central 50 of 60 samples are within 5% of the median. Regular actions match the mean rate within 20% or half a
   packet in at least 51 of 60 seconds, with little movement, turning or action variety.
+  Over three minutes, check for a single action combination in at least 90% of active
+  seconds during stationary farming or highly regular, sustained fast travel.
 - Exclude missing tick seconds, movement discontinuities (over 150 blocks or at least
   four server position corrections in a second), sustained rates outside 10–30 ticks/s,
   unresponsive controls, and at least 45 seconds per minute of extreme camera turns

@@ -91,6 +91,39 @@ class QualityFilterTest {
 	}
 
 	@Test
+	void distinguishesSpeedCyclesAndConstantSpinsFromVariedTravel() {
+		expect("camera_spin", (i, s) -> {
+			s.ticks = 19 + i % 3;
+			s.turn = s.ticks * 7;
+		});
+		expect("speed_cycle", (i, s) -> {
+			s.path = 30 + 15 * Math.cos(2 * Math.PI * i / 15);
+			s.x = 30 * i;
+			s.turn = i % 15 == 0 ? 90 : 0;
+		});
+		expect("keep", (i, s) -> {
+			s.path = 3 + i * 0.2;
+			s.x = 3 * i + i * i * 0.1;
+			s.turn = i % 11;
+		});
+	}
+
+	@Test
+	void rejectsStationaryFarmingEvenWhenAimAndClickRateVary() {
+		Activity activity = new Activity();
+		activity.loaded = 0;
+		for (int i = 0; i < 180; i++) {
+			Sample s = new Sample();
+			s.turn = i % 53;
+			s.ticks = 20;
+			s.actions = (i % 3) * 2;
+			s.kinds = s.actions == 0 ? 0 : 9;
+			activity.samples.add(s);
+		}
+		assertEquals(List.of(new Range(0, 180 * SECOND, "repeated_actions")), QualityFilter.classify(activity, 180 * SECOND));
+	}
+
+	@Test
 	void detectsLongerLoops() {
 		Activity activity = new Activity();
 		activity.loaded = 0;
