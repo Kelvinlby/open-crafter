@@ -69,6 +69,44 @@ client frames. They make decisions about intervals, never about player identitie
   reason. Repetitive legitimate play can be flagged, and automation that varies its
   timing can pass. Use the audit when adjusting thresholds.
 
+### Gameplay labels
+
+To label a filter snapshot without rendering, run
+
+```bash
+./gradlew labelRecordings -Pinput=/mnt/Dataset/AnarchyMC/filtered/clips.jsonl \
+  -Poutput=/mnt/Dataset/AnarchyMC/filtered/labels
+```
+
+Use the original grouped manifest and a new output directory. The task reads the retained
+recordings once. It writes only a compressed sidecar and a summary. Keep using the original
+`clips.jsonl` for encoding so that changes in activity never reset replay state.
+
+`labels.jsonl.gz` has one row per input line, in order. Match the nested `clip` object
+against the input line. Within that clip, select the span containing the frame's
+`replay.recording_micros` in `[startMicros, endMicros)`. Spans cover the full clip
+exactly once. `dominant` is the label with the most time, with ties resolved in the
+order traveling, building, combat. `summary.json` includes the manifest SHA-256,
+microseconds by label and evidence, and counts by dominant clip label.
+
+These are heuristic labels. For training, start with spans where `supported` is true.
+The classifier uses one-second bins and at most four neighboring bins on either side,
+clipped to the retained interval. The first matching condition wins.
+
+| Label | Evidence | Rule |
+|---|---|---|
+| combat | `fight` | Attack, stab, or damage dealt to or received from another entity within two bins, or two event bins in the window. Includes PvE and PvP. |
+| building | `placement` | Use on a block followed within 500 ms by a non-air update at the adjacent face. One match within one bin or two in the window. Corrections can match and some placements lack this update. |
+| traveling | `movement` | Movement of at least half a block in two bins, with four blocks of net displacement or twelve of path. Repeated digging with less than eight blocks of displacement is excluded. |
+
+All other spans carry `supported: false`. The nearest supported bin within five seconds
+supplies `context`. Otherwise repeated digging is assigned building (`blockWork`, which
+can include mining), and at least one block of path is assigned traveling (`slightMotion`).
+Remaining pauses use the clip's most common supported activity, falling back to its most
+common weak activity (`clipPrior`). If the entire clip lacks evidence, `noSignal` uses
+traveling as a placeholder to preserve a three-way split. Exclude these placeholders
+from evidence-based analyses. No evidence is borrowed across cuts.
+
 ## Running it
 
 ```bash

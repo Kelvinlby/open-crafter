@@ -180,6 +180,21 @@ tasks.register<JavaExec>("filterRecordings") {
 	}
 }
 
+tasks.register<JavaExec>("labelRecordings") {
+	description = "Annotates filtered 26.3 clips with time-aligned gameplay labels."
+	group = "encoder"
+	classpath = encoder.runtimeClasspath
+	mainClass = "mod.kelvinlby.opencrafter.encoder.quality.LabelMain"
+	maxHeapSize = "4g"
+	val input = providers.gradleProperty("input").orNull
+	val output = providers.gradleProperty("output").orNull
+	if (input != null && output != null) {
+		args(file(input).absolutePath, file(output).absolutePath)
+	} else {
+		doFirst { throw GradleException("Give -Pinput=<clips.jsonl> and -Poutput=<new folder>") }
+	}
+}
+
 val encoderTests = tasks.register<Test>("encoderTest") {
 	description = "Tests of the recording encoder (not part of the mod)."
 	group = "verification"

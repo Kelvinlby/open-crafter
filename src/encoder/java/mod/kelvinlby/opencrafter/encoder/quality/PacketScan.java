@@ -30,6 +30,10 @@ final class PacketScan {
 				  String problem, Activity activity) {}
 
 	static Result read(Path root, Path file) throws IOException {
+		return read(root, file, null);
+	}
+
+	static Result read(Path root, Path file, GameplayEvents events) throws IOException {
 		Recording recording = Recording.open(file);
 		Activity activity = new Activity();
 		McrecHeader first = null;
@@ -56,6 +60,7 @@ final class PacketScan {
 					if (packet.timeMicros() < end) throw new IOException("clock_reset");
 					end = packet.timeMicros();
 					activity.accept(packet);
+					if (events != null) events.accept(packet);
 				}
 				if (reader.truncation() != null) throw new IOException(reader.truncation());
 				String next = i + 1 < parts.size() ? parts.get(i + 1).name() : null;
