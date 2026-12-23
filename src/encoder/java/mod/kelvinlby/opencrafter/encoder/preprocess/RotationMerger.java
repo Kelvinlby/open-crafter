@@ -42,6 +42,7 @@ public final class RotationMerger implements PreprocessPass {
 
 	private @Nullable Rotation effectiveRot;
 	private @Nullable Vec3 lastPos;
+	private boolean initialized;
 	private boolean movingKeysHeld;
 	private boolean sneakingHeld;
 	private @Nullable PendingCancel pendingCancel;
@@ -51,6 +52,7 @@ public final class RotationMerger implements PreprocessPass {
 	public void reset() {
 		effectiveRot = null;
 		lastPos = null;
+		initialized = false;
 		movingKeysHeld = false;
 		sneakingHeld = false;
 		pendingCancel = null;
@@ -58,6 +60,7 @@ public final class RotationMerger implements PreprocessPass {
 
 	@Override
 	public void onServerTeleport() {
+		effectiveRot = null;
 		lastPos = null;
 		pendingCancel = null;
 	}
@@ -72,9 +75,20 @@ public final class RotationMerger implements PreprocessPass {
 		if (current.isEmpty()) {
 			return current;
 		}
-		TickMotion motion = inspectMotion(current, lastPos, movingKeysHeld, sneakingHeld);
+		if (!initialized) {
+			movingKeysHeld = ctx.movingKeys();
+			sneakingHeld = ctx.sneaking();
+			initialized = true;
+		}
+		Vec3 startPos = lastPos != null ? lastPos : (isFinite(ctx.playerPos()) ? ctx.playerPos() : null);
+		TickMotion motion = inspectMotion(current, startPos, movingKeysHeld, sneakingHeld);
+		boolean liveSynced = !ctx.passenger()
+			&& motion.endPos() != null
+			&& isFinite(ctx.playerPos())
+			&& motion.endPos().distanceToSqr(ctx.playerPos()) <= MOVE_EPS_SQ;
+
 		if (pendingCancel != null) {
-			List<Packet<?>> continued = continuePendingCancel(current, motion, ctx);
+			List<Packet<?>> continued = continuePendingCancel(current, motion, liveSynced, ctx);
 			if (continued != null) {
 				commitMotionState(motion, pendingCancelTarget(continued));
 				return continued;
@@ -82,13 +96,17 @@ public final class RotationMerger implements PreprocessPass {
 			pendingCancel = null;
 		}
 
-		List<Packet<?>> work = mergeSameTickDetours(current, motion, ctx);
+		List<Packet<?>> work = mergeSameTickDetours(current, motion, liveSynced, ctx);
 		Rotation tickRot = lastRotation(work);
+		if (tickRot != null && !tickRot.isFinite()) {
+			commitMotionState(motion, effectiveRot);
+			return work;
+		}
 		if (effectiveRot == null || tickRot == null || tickRot.approxEquals(effectiveRot, ROT_EPS_DEG)) {
 			commitMotionState(motion, tickRot != null ? tickRot : effectiveRot);
 			return work;
 		}
-		if (!motion.stationary() || lastPos == null) {
+		if (!motion.stationary() || !liveSynced) {
 			commitMotionState(motion, tickRot);
 			return work;
 		}
@@ -114,12 +132,16 @@ public final class RotationMerger implements PreprocessPass {
 		return work;
 	}
 
-	private @Nullable List<Packet<?>> continuePendingCancel(List<Packet<?>> current, TickMotion motion, PreprocessContext ctx) {
+	private @Nullable List<Packet<?>> continuePendingCancel(List<Packet<?>> current, TickMotion motion,
+															boolean liveSynced, PreprocessContext ctx) {
 		PendingCancel active = pendingCancel;
-		if (active == null || !motion.stationary()) {
+		if (active == null || !motion.stationary() || !liveSynced) {
 			return null;
 		}
 		Rotation originalRot = lastRotation(current);
+		if (originalRot != null && !originalRot.isFinite()) {
+			return null;
+		}
 		Rotation checkOriginal = originalRot != null ? originalRot : active.target;
 		ActionCheck check = checkActions(current, 0, current.size(), active.target, checkOriginal, -1, ctx.raycast());
 		if (!check.valid()) {
@@ -142,8 +164,9 @@ public final class RotationMerger implements PreprocessPass {
 	 * Cancels interior rotation spikes within a single tick, e.g. {@code [Rot(flick), UseItemOn, Rot(back)]},
 	 * before checking cross-tick excursions.
 	 */
-	private List<Packet<?>> mergeSameTickDetours(List<Packet<?>> current, TickMotion motion, PreprocessContext ctx) {
-		if (!motion.stationary() || lastPos == null) {
+	private List<Packet<?>> mergeSameTickDetours(List<Packet<?>> current, TickMotion motion,
+												 boolean liveSynced, PreprocessContext ctx) {
+		if (!motion.stationary() || !liveSynced) {
 			return current;
 		}
 		List<Integer> rotIndices = rotationPacketIndices(current);
@@ -161,7 +184,8 @@ public final class RotationMerger implements PreprocessPass {
 			scanFrom = nextIdx;
 			Rotation here = rotationOf(current.get(idx));
 			Rotation next = rotationOf(current.get(nextIdx));
-			if (before != null && !here.approxEquals(before, ROT_EPS_DEG) && !next.approxEquals(here, ROT_EPS_DEG)
+			if (before != null && here.isFinite() && next.isFinite()
+				&& !here.approxEquals(before, ROT_EPS_DEG) && !next.approxEquals(here, ROT_EPS_DEG)
 				&& isReversal(before, here, next)) {
 				ActionCheck seg = checkActions(current, idx + 1, nextIdx, before, here, slot, ctx.raycast());
 				slot = seg.endSlot();
@@ -176,7 +200,9 @@ public final class RotationMerger implements PreprocessPass {
 			} else {
 				slot = lastSlotIn(current, idx + 1, nextIdx, slot);
 			}
-			before = here;
+			if (here.isFinite()) {
+				before = here;
+			}
 		}
 		return out == null ? current : out;
 	}
@@ -185,7 +211,7 @@ public final class RotationMerger implements PreprocessPass {
 	 * Scans lookahead ticks starting from offset 0 to find the shortest stationary excursion that
 	 * ends at a reversing {@code R_next} (before any movement) with all actions satisfied by {@code prevRot}.
 	 *
-	 * @return number of future ticks to also cancel ({@code >= 0}), or {@code -1} if {@code startRot} must be kept
+	 * @return number of non-empty future ticks to also cancel ({@code >= 0}), or {@code -1} if {@code startRot} must be kept
 	 */
 	private int findReversalExcursion(Rotation prevRot, Rotation startRot, int startActions, int startSlot,
 									  TickMotion startMotion, PreprocessContext ctx) {
@@ -199,6 +225,7 @@ public final class RotationMerger implements PreprocessPass {
 		double peakDist = prevRot.angularDistance(startRot);
 		int totalActions = startActions;
 		int simSlot = startSlot;
+		int nonEmptyFutureTicks = 0;
 
 		for (int offset = 0; offset < limit; offset++) {
 			List<Packet<?>> future = lookahead.tick(offset);
@@ -212,17 +239,25 @@ public final class RotationMerger implements PreprocessPass {
 			}
 			FirstDistinctRot distinct = findFirstDistinctRotation(future, curRot);
 			if (distinct != null) {
-				if (totalActions >= 1 && isReversal(prevRot, peakRot, distinct.rotation())) {
-					ActionCheck pre = checkActions(future, 0, distinct.packetIndex(), prevRot, curRot, simSlot, ctx.raycast());
-					if (pre.valid()) {
-						return offset;
-					}
+				if (!distinct.rotation().isFinite()) {
 					return -1;
+				}
+				if (totalActions >= 1 && isReversal(prevRot, peakRot, distinct.rotation())) {
+					// In vanilla ticks, actions precede MovePlayerPacket and execute under this tick's R_next.
+					// Only validate actions before distinct.packetIndex() if an earlier rotation packet in this
+					// tick explicitly kept curRot active prior to the rotation change.
+					if (hasRotationBefore(future, distinct.packetIndex())) {
+						ActionCheck pre = checkActions(future, 0, distinct.packetIndex(), prevRot, curRot, simSlot, ctx.raycast());
+						if (!pre.valid()) {
+							return -1;
+						}
+					}
+					return nonEmptyFutureTicks;
 				}
 				// Extend across a further rotation step only if this tick also acts cleanly under prevRot
 				// (e.g. multi-step bonemeal as a crop grows); actionless turns are R_next and stop here.
 				Rotation futureEndRot = lastRotation(future);
-				Rotation checkOrig = futureEndRot != null ? futureEndRot : distinct.rotation();
+				Rotation checkOrig = futureEndRot != null && futureEndRot.isFinite() ? futureEndRot : distinct.rotation();
 				ActionCheck fActions = checkActions(future, 0, future.size(), prevRot, checkOrig, simSlot, ctx.raycast());
 				if (!fActions.valid() || fActions.worldActions() == 0) {
 					return -1;
@@ -243,6 +278,7 @@ public final class RotationMerger implements PreprocessPass {
 				totalActions += fActions.worldActions();
 				simSlot = fActions.endSlot();
 			}
+			nonEmptyFutureTicks++;
 			simPos = fMotion.endPos();
 			simMovingKeys = fMotion.endMovingKeys();
 			simSneaking = fMotion.endSneaking();
@@ -262,11 +298,27 @@ public final class RotationMerger implements PreprocessPass {
 	 * angle strictly greater than 90 degrees). Monotonic pans and gentle curves always have dot >= 0.
 	 */
 	static boolean isReversal(Rotation prev, Rotation peak, Rotation next) {
+		if (!prev.isFinite() || !peak.isFinite() || !next.isFinite()) {
+			return false;
+		}
 		double inYaw = prev.deltaYawTo(peak);
 		double inPitch = prev.deltaPitchTo(peak);
 		double outYaw = peak.deltaYawTo(next);
 		double outPitch = peak.deltaPitchTo(next);
 		return inYaw * outYaw + inPitch * outPitch < -REVERSAL_DOT_EPS;
+	}
+
+	private static boolean hasRotationBefore(List<Packet<?>> packets, int beforeIdx) {
+		for (int i = 0; i < beforeIdx; i++) {
+			if (packets.get(i) instanceof ServerboundMovePlayerPacket move && move.hasRotation()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean isFinite(@Nullable Vec3 v) {
+		return v != null && Double.isFinite(v.x) && Double.isFinite(v.y) && Double.isFinite(v.z);
 	}
 
 	private static TickMotion inspectMotion(List<Packet<?>> packets, @Nullable Vec3 startPos,
@@ -281,6 +333,10 @@ public final class RotationMerger implements PreprocessPass {
 		for (Packet<?> packet : packets) {
 			if (packet instanceof ServerboundMovePlayerPacket move && move.hasPosition()) {
 				Vec3 nextPos = new Vec3(move.getX(0), move.getY(0), move.getZ(0));
+				if (!isFinite(nextPos)) {
+					moved = true;
+					continue;
+				}
 				if (pos != null && nextPos.distanceToSqr(pos) > MOVE_EPS_SQ) {
 					moved = true;
 				}

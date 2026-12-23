@@ -25,7 +25,10 @@ public final class OffhandAirplaceRewriter implements PreprocessPass {
 
 	@Override
 	public List<Packet<?>> process(List<Packet<?>> current, PreprocessContext ctx) {
-		List<Packet<?>> next = ctx.lookahead().available() > 0 ? ctx.lookahead().tick(0) : List.of();
+		if (current.isEmpty()) {
+			return current;
+		}
+		List<Packet<?>> next = firstNonEmpty(ctx.lookahead());
 		List<Packet<?>> work = current;
 		if (dropNextOffhandSwap) {
 			dropNextOffhandSwap = false;
@@ -74,6 +77,17 @@ public final class OffhandAirplaceRewriter implements PreprocessPass {
 	@Override
 	public void collectStats(Map<String, Long> out) {
 		out.put("offhand_airplaces_rewritten", rewritten);
+	}
+
+	private static List<Packet<?>> firstNonEmpty(TickLookahead lookahead) {
+		int n = lookahead.available();
+		for (int i = 0; i < n; i++) {
+			List<Packet<?>> tick = lookahead.tick(i);
+			if (!tick.isEmpty()) {
+				return tick;
+			}
+		}
+		return List.of();
 	}
 
 	private static boolean isOffhandSwap(Packet<?> packet) {

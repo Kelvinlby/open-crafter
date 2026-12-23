@@ -31,6 +31,7 @@ final class ActivityTracker {
 
 	void onServerTeleport() {
 		prevPos = null;
+		prevRot = null;
 	}
 
 	boolean detectActivity(List<Packet<?>> packets) {
@@ -41,17 +42,21 @@ final class ActivityTracker {
 			if (p instanceof ServerboundMovePlayerPacket move) {
 				if (move.hasPosition()) {
 					Vec3 pos = new Vec3(move.getX(0), move.getY(0), move.getZ(0));
-					if (prevPos != null && pos.distanceToSqr(prevPos) > MOVE_EPS_SQ) {
-						moved = true;
+					if (Double.isFinite(pos.x) && Double.isFinite(pos.y) && Double.isFinite(pos.z)) {
+						if (prevPos != null && pos.distanceToSqr(prevPos) > MOVE_EPS_SQ) {
+							moved = true;
+						}
+						prevPos = pos;
 					}
-					prevPos = pos;
 				}
 				if (move.hasRotation()) {
 					Rotation rot = new Rotation(move.getYRot(0), move.getXRot(0));
-					if (prevRot != null && rot.angularDistance(prevRot) > ROT_EPS_DEG) {
-						rotated = true;
+					if (rot.isFinite()) {
+						if (prevRot != null && rot.angularDistance(prevRot) > ROT_EPS_DEG) {
+							rotated = true;
+						}
+						prevRot = rot;
 					}
-					prevRot = rot;
 				}
 			} else if (p instanceof ServerboundMoveVehiclePacket veh) {
 				Vec3 pos = veh.movingTo().position();

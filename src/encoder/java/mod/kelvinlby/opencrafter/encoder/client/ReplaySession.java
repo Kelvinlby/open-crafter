@@ -220,7 +220,10 @@ public final class ReplaySession {
 	private PreprocessContext preprocessContext(LocalPlayer player) {
 		int minY = player.level().getMinY();
 		int maxY = player.level().getMaxY() + 1;
-		return new PreprocessContext(player.getEyePosition(), minY, maxY, actions.isDigging(),
+		var keys = player.input.keyPresses;
+		boolean movingKeys = keys.forward() || keys.backward() || keys.left() || keys.right();
+		return new PreprocessContext(player.position(), player.getEyePosition(), minY, maxY,
+			actions.isDigging(), player.isPassenger(), player.isShiftKeyDown(), movingKeys,
 			new LiveActionRaycast(player, player.level()), TickLookahead.EMPTY);
 	}
 

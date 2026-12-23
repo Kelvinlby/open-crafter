@@ -20,7 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SlotPrunerTest {
 	private static final PreprocessContext CTX = new PreprocessContext(
-		new Vec3(10.5, 65.62, 10.5), -64, 320, false, ActionRaycast.ALWAYS_FALSE, TickLookahead.EMPTY);
+		new Vec3(10.5, 64.0, 10.5), new Vec3(10.5, 65.62, 10.5), -64, 320, false, false, false, false,
+		ActionRaycast.ALWAYS_FALSE, TickLookahead.EMPTY);
 
 	@Test
 	void collapsesScaffoldSilentSwapsIntoContinuousBlockHold() {

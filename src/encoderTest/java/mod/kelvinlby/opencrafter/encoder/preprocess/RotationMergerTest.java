@@ -45,13 +45,28 @@ class RotationMergerTest {
 			new BlockHitResult(Vec3.atCenterOf(pos), face, pos, false), seq);
 	}
 
+	private static PreprocessContext makeCtx(Vec3 playerPos, boolean passenger, boolean sneaking, boolean movingKeys,
+											 ActionRaycast raycast, List<List<Packet<?>>> future) {
+		return new PreprocessContext(playerPos, playerPos.add(0, 1.62, 0), -64, 320,
+			false, passenger, sneaking, movingKeys, raycast, TickLookahead.of(future));
+	}
+
 	private static List<List<Packet<?>>> runTicks(RotationMerger merger, List<List<Packet<?>>> ticks, ActionRaycast raycast) {
 		List<List<Packet<?>>> results = new ArrayList<>(ticks.size());
+		Vec3 playerPos = new Vec3(10.5, 64.0, 10.5);
 		for (int i = 0; i < ticks.size(); i++) {
 			List<List<Packet<?>>> future = i + 1 < ticks.size() ? ticks.subList(i + 1, ticks.size()) : List.of();
-			PreprocessContext ctx = new PreprocessContext(
-				new Vec3(10.5, 65.62, 10.5), -64, 320, false, raycast, TickLookahead.of(future));
-			results.add(merger.process(ticks.get(i), ctx));
+			PreprocessContext ctx = makeCtx(playerPos, false, false, false, raycast, future);
+			List<Packet<?>> out = merger.process(ticks.get(i), ctx);
+			results.add(out);
+			for (Packet<?> p : ticks.get(i)) {
+				if (p instanceof ServerboundMovePlayerPacket move && move.hasPosition()) {
+					double x = move.getX(0), y = move.getY(0), z = move.getZ(0);
+					if (Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z)) {
+						playerPos = new Vec3(x, y, z);
+					}
+				}
+			}
 		}
 		return results;
 	}
@@ -364,8 +379,7 @@ class RotationMergerTest {
 				targetStillInView[0] = false; // world/entity moved on tick 2
 			}
 			List<List<Packet<?>>> future = i + 1 < ticks.size() ? ticks.subList(i + 1, ticks.size()) : List.of();
-			PreprocessContext ctx = new PreprocessContext(
-				new Vec3(10.5, 65.62, 10.5), -64, 320, false, dynamicRaycast, TickLookahead.of(future));
+			PreprocessContext ctx = makeCtx(new Vec3(10.5, 64.0, 10.5), false, false, false, dynamicRaycast, future);
 			out.add(merger.process(ticks.get(i), ctx));
 		}
 
@@ -391,12 +405,133 @@ class RotationMergerTest {
 		assertEquals(45.0F, firstRotOf(out.get(3)).pitch(), 0.01F);
 		assertEquals(2L, mergedCount(merger));
 
-		// After a server teleport, lastPos is cleared so the first post-teleport tick is never merged.
+		// After a server teleport, effectiveRot and lastPos are cleared so post-teleport ticks never merge across it.
 		merger.onServerTeleport();
-		PreprocessContext ctx = new PreprocessContext(
-			new Vec3(100.5, 65.62, 100.5), -64, 320, false, ALWAYS_HIT,
-			TickLookahead.of(List.of(List.of(posRot(100.5, 64.0, 100.5, 0.0F, 45.0F)))));
+		PreprocessContext ctx = makeCtx(new Vec3(100.5, 64.0, 100.5), false, false, false, ALWAYS_HIT,
+			List.of(List.of(posRot(100.5, 64.0, 100.5, 0.0F, 45.0F))));
 		List<Packet<?>> afterTp = merger.process(List.of(posRot(100.5, 64.0, 100.5, 0.0F, 38.0F), useOn(carrot, Direction.UP, 3)), ctx);
 		assertEquals(38.0F, firstRotOf(afterTp).pitch(), 0.01F);
+	}
+
+	@Test
+	void mergesVanillaPacketOrderWhereActionsPrecedeMovePacketOnRNext() {
+		RotationMerger merger = new RotationMerger();
+		BlockPos farmland = new BlockPos(11, 64, 10);
+		BlockPos carrot = new BlockPos(11, 65, 10);
+		BlockPos nextFarmland = new BlockPos(11, 64, 11);
+
+		// Real vanilla tick order: action arrives BEFORE MovePlayerPacket.PosRot inside each TickGroup!
+		List<List<Packet<?>>> ticks = List.of(
+			List.of(useOn(farmland, Direction.UP, 1), posRot(10.5, 64.0, 10.5, 0.0F, 45.0F)),
+			List.of(useOn(carrot, Direction.UP, 2), posRot(10.5, 64.0, 10.5, 0.0F, 38.0F)),
+			List.of(useOn(nextFarmland, Direction.UP, 3), posRot(10.5, 64.0, 10.5, 25.0F, 45.0F))
+		);
+
+		// R_prev (0,45) hits carrot, does NOT hit nextFarmland (which belongs to tick 2's R_next = (25,45))
+		ActionRaycast raycast = (candidate, original, action, slot) ->
+			action instanceof ServerboundUseItemOnPacket use && use.hitResult().getBlockPos().equals(carrot);
+
+		List<List<Packet<?>>> out = runTicks(merger, ticks, raycast);
+		assertEquals(new Rotation(0.0F, 45.0F), firstRotOf(out.get(1)));
+		assertEquals(new Rotation(25.0F, 45.0F), firstRotOf(out.get(2)));
+		assertEquals(1L, mergedCount(merger));
+	}
+
+	@Test
+	void emptyLookaheadTickDoesNotCauseRNextToBeCancelled() {
+		RotationMerger merger = new RotationMerger();
+		BlockPos carrot = new BlockPos(11, 65, 10);
+
+		// Tick 2 is empty; tick 3 is R_next = (25, 45) -> MUST NOT be cancelled by pendingCancel!
+		List<List<Packet<?>>> ticks = List.of(
+			List.of(posRot(10.5, 64.0, 10.5, 0.0F, 45.0F)),
+			List.of(posRot(10.5, 64.0, 10.5, 0.0F, 38.0F), useOn(carrot, Direction.UP, 1)),
+			List.of(),
+			List.of(posRot(10.5, 64.0, 10.5, 25.0F, 45.0F))
+		);
+
+		List<List<Packet<?>>> out = runTicks(merger, ticks, ALWAYS_HIT);
+		assertEquals(new Rotation(0.0F, 45.0F), firstRotOf(out.get(1)));
+		assertEquals(new Rotation(25.0F, 45.0F), firstRotOf(out.get(3)));
+		assertEquals(1L, mergedCount(merger));
+	}
+
+	@Test
+	void neverMergesWhileRidingServerControlledVehicle() {
+		RotationMerger merger = new RotationMerger();
+		BlockPos carrot = new BlockPos(11, 65, 10);
+		Vec3 p = new Vec3(10.5, 64.0, 10.5);
+
+		List<List<Packet<?>>> ticks = List.of(
+			List.of(rot(0.0F, 45.0F)),
+			List.of(rot(0.0F, 38.0F), useOn(carrot, Direction.UP, 1)),
+			List.of(rot(0.0F, 45.0F))
+		);
+
+		List<List<Packet<?>>> out = new ArrayList<>();
+		for (int i = 0; i < ticks.size(); i++) {
+			List<List<Packet<?>>> future = i + 1 < ticks.size() ? ticks.subList(i + 1, ticks.size()) : List.of();
+			out.add(merger.process(ticks.get(i), makeCtx(p, true, false, false, ALWAYS_HIT, future)));
+		}
+		assertEquals(38.0F, firstRotOf(out.get(1)).pitch(), 0.01F);
+		assertEquals(0L, mergedCount(merger));
+	}
+
+	@Test
+	void neverMergesWhenLivePlayerPositionIsStaleDuringCatchUp() {
+		RotationMerger merger = new RotationMerger();
+		BlockPos carrot = new BlockPos(11, 65, 10);
+
+		// Live playerPos is still at (10.5, 64, 10.5), while catch-up packets already moved to (12.0, 64, 10.5)
+		Vec3 stalePlayerPos = new Vec3(10.5, 64.0, 10.5);
+		List<Packet<?>> t0 = List.of(posRot(12.0, 64.0, 10.5, 0.0F, 45.0F));
+		List<Packet<?>> t1 = List.of(posRot(12.0, 64.0, 10.5, 0.0F, 38.0F), useOn(carrot, Direction.UP, 1));
+		List<Packet<?>> t2 = List.of(posRot(12.0, 64.0, 10.5, 0.0F, 45.0F));
+
+		merger.process(t0, makeCtx(stalePlayerPos, false, false, false, ALWAYS_HIT, List.of(t1, t2)));
+		List<Packet<?>> out1 = merger.process(t1, makeCtx(stalePlayerPos, false, false, false, ALWAYS_HIT, List.of(t2)));
+		assertEquals(38.0F, firstRotOf(out1).pitch(), 0.01F);
+		assertEquals(0L, mergedCount(merger));
+	}
+
+	@Test
+	void ignoresNonFiniteCorruptedRotationsWithoutPoisoningState() {
+		RotationMerger merger = new RotationMerger();
+		BlockPos carrot = new BlockPos(11, 65, 10);
+
+		List<List<Packet<?>>> ticks = List.of(
+			List.of(posRot(10.5, 64.0, 10.5, 0.0F, 45.0F)),
+			List.of(posRot(10.5, 64.0, 10.5, Float.NaN, 38.0F), useOn(carrot, Direction.UP, 1)),
+			List.of(posRot(10.5, 64.0, 10.5, 0.0F, 38.0F), useOn(carrot, Direction.UP, 2)),
+			List.of(posRot(10.5, 64.0, 10.5, 0.0F, 45.0F))
+		);
+
+		List<List<Packet<?>>> out = runTicks(merger, ticks, ALWAYS_HIT);
+		assertTrue(Float.isNaN(firstRotOf(out.get(1)).yaw()));
+		// Tick 2 still recovers cleanly from effectiveRot (0, 45) and merges!
+		assertEquals(45.0F, firstRotOf(out.get(2)).pitch(), 0.01F);
+		assertEquals(1L, mergedCount(merger));
+	}
+
+	@Test
+	void syncsInitialMovingKeysFromLiveContext() {
+		RotationMerger merger = new RotationMerger();
+		BlockPos carrot = new BlockPos(11, 65, 10);
+		Vec3 p = new Vec3(10.5, 64.0, 10.5);
+
+		List<List<Packet<?>>> ticks = List.of(
+			List.of(posRot(10.5, 64.0, 10.5, 0.0F, 45.0F)),
+			List.of(posRot(10.5, 64.0, 10.5, 0.0F, 38.0F), useOn(carrot, Direction.UP, 1)),
+			List.of(posRot(10.5, 64.0, 10.5, 0.0F, 45.0F))
+		);
+
+		List<List<Packet<?>>> out = new ArrayList<>();
+		for (int i = 0; i < ticks.size(); i++) {
+			List<List<Packet<?>>> future = i + 1 < ticks.size() ? ticks.subList(i + 1, ticks.size()) : List.of();
+			// Player already holding WASD before recording tick 0
+			out.add(merger.process(ticks.get(i), makeCtx(p, false, false, true, ALWAYS_HIT, future)));
+		}
+		assertEquals(38.0F, firstRotOf(out.get(1)).pitch(), 0.01F);
+		assertEquals(0L, mergedCount(merger));
 	}
 }

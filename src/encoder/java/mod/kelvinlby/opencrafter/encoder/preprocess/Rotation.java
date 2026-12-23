@@ -22,7 +22,11 @@ public record Rotation(float yaw, float pitch) {
 	}
 
 	public boolean approxEquals(Rotation other, double epsDeg) {
-		return angularDistance(other) <= epsDeg;
+		return isFinite() && other.isFinite() && angularDistance(other) <= epsDeg;
+	}
+
+	public boolean isFinite() {
+		return Float.isFinite(yaw) && Float.isFinite(pitch);
 	}
 
 	/** Unit view direction vector matching {@link Entity#calculateViewVector(float, float)}. */

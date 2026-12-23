@@ -23,7 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ReplayPreprocessorTest {
 	private static PreprocessContext ctx(List<List<Packet<?>>> lookahead, ActionRaycast raycast) {
-		return new PreprocessContext(new Vec3(10.5, 65.62, 10.5), -64, 320, false, raycast, TickLookahead.of(lookahead));
+		return new PreprocessContext(new Vec3(10.5, 64.0, 10.5), new Vec3(10.5, 65.62, 10.5), -64, 320,
+			false, false, false, false, raycast, TickLookahead.of(lookahead));
 	}
 
 	private static PreprocessContext ctx() {
@@ -117,5 +118,26 @@ class ReplayPreprocessorTest {
 		Packet<?> swap2 = new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.SWAP_ITEM_WITH_OFFHAND, BlockPos.ZERO, Direction.DOWN);
 		ReplayPreprocessor.Result raw = off.processTick(List.of(swap1, place, swap2), ctx());
 		assertEquals(3, raw.packets().size());
+	}
+
+	@Test
+	void offhandAirplaceSurvivesEmptyTickBeforeClosingSwap() {
+		ReplayPreprocessor preprocessor = new ReplayPreprocessor(new EncodeConfig.Preprocess(), PreprocessPlan.PASSTHROUGH);
+		Packet<?> swap = new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.SWAP_ITEM_WITH_OFFHAND, BlockPos.ZERO, Direction.DOWN);
+		Packet<?> place = new ServerboundUseItemOnPacket(InteractionHand.OFF_HAND,
+			new BlockHitResult(new Vec3(12, 65, 10), Direction.UP, new BlockPos(12, 64, 10), false), 42);
+
+		// Tick 0 opens swap + places offhand; tick 1 is empty (due.isEmpty()); tick 2 has closing swap
+		ReplayPreprocessor.Result r0 = preprocessor.processTick(
+			List.of(swap, place), ctx(List.of(List.of(), List.of(swap)), ActionRaycast.ALWAYS_FALSE));
+		assertEquals(1, r0.packets().size());
+		assertEquals(InteractionHand.MAIN_HAND, assertInstanceOf(ServerboundUseItemOnPacket.class, r0.packets().getFirst()).hand());
+
+		ReplayPreprocessor.Result r1 = preprocessor.processTick(List.of(), ctx(List.of(List.of(swap)), ActionRaycast.ALWAYS_FALSE));
+		assertTrue(r1.packets().isEmpty());
+
+		ReplayPreprocessor.Result r2 = preprocessor.processTick(List.of(swap), ctx());
+		assertTrue(r2.packets().isEmpty());
+		assertEquals(1L, preprocessor.stats(0, 0, 0).get("offhand_airplaces_rewritten"));
 	}
 }
