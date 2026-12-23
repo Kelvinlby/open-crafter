@@ -30,6 +30,7 @@ final class MotionReplayer {
 	/** Single-tick displacement above this (blocks^2) is a teleport/setback: snap instead of colliding across the world. */
 	private static final double TELEPORT_DIST_SQ = 25.0;
 
+	private final boolean snapTeleports;
 	private final ReplayInput input = new ReplayInput();
 	private final List<Packet<?>> pendingPackets = new ArrayList<>();
 	private @Nullable Vec3 target;
@@ -49,6 +50,10 @@ final class MotionReplayer {
 	private boolean onGround;
 	private boolean horizontalCollision;
 	private @Nullable Boolean sprinting;
+
+	MotionReplayer(boolean snapTeleports) {
+		this.snapTeleports = snapTeleports;
+	}
 
 	/** Takes the motion part of one recorded tick (several, if the recording caught up after lag). */
 	void accept(Packet<?> packet) {
@@ -86,7 +91,7 @@ final class MotionReplayer {
 			return delta;
 		}
 		steerNextMove = false;
-		if (target.distanceToSqr(player.position()) > TELEPORT_DIST_SQ) {
+		if (snapTeleports && target.distanceToSqr(player.position()) > TELEPORT_DIST_SQ) {
 			return Vec3.ZERO;
 		}
 		return target.subtract(player.position());
@@ -134,7 +139,7 @@ final class MotionReplayer {
 			return;
 		}
 		Vec3 before = new Vec3(player.xo, player.yo, player.zo);
-		boolean snap = serverTeleported || target.distanceToSqr(before) > TELEPORT_DIST_SQ;
+		boolean snap = snapTeleports && (serverTeleported || target.distanceToSqr(before) > TELEPORT_DIST_SQ);
 		serverTeleported = false;
 		player.setPos(target);
 		if (snap) {

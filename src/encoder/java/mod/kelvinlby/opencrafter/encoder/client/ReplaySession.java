@@ -15,6 +15,11 @@ import mod.kelvinlby.opencrafter.encoder.mixin.MinecraftAccessor;
 import mod.kelvinlby.opencrafter.encoder.output.EpisodeWriter;
 import mod.kelvinlby.opencrafter.encoder.pipeline.EncodeConfig;
 import mod.kelvinlby.opencrafter.encoder.pipeline.Job;
+import mod.kelvinlby.opencrafter.encoder.preprocess.LiveActionRaycast;
+import mod.kelvinlby.opencrafter.encoder.preprocess.PreprocessContext;
+import mod.kelvinlby.opencrafter.encoder.preprocess.PreprocessPlan;
+import mod.kelvinlby.opencrafter.encoder.preprocess.ReplayPreprocessor;
+import mod.kelvinlby.opencrafter.encoder.preprocess.TickLookahead;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ConnectScreen;
@@ -77,9 +82,9 @@ public final class ReplaySession {
 	private final RecordFeed feed;
 	private final McrecHeader header;
 	private final ReplayConnection connection;
-	private final MotionReplayer motion = new MotionReplayer();
+	private final MotionReplayer motion;
 	private final ActionReplayer actions;
-	private final ReplayFilter filter;
+	private final ReplayPreprocessor preprocessor;
 	private final ReplayLabels labels = new ReplayLabels();
 	private final ChunkSettler settler = new ChunkSettler();
 	private final ReplayStats stats = new ReplayStats();
@@ -106,15 +111,16 @@ public final class ReplaySession {
 		this.minecraft = minecraft;
 		this.clock = clock;
 		Recording recording = Recording.open(job.recordingPath());
-		SlotSelectionPlan slotPlan = config.sanitizeReplay ? SlotSelectionPlan.analyze(recording) : SlotSelectionPlan.PASSTHROUGH;
+		PreprocessPlan preprocessPlan = PreprocessPlan.analyze(recording, config.preprocess);
 		int tickEndId = C2SDecoder.playId(ServerboundClientTickEndPacket.INSTANCE);
 		RecordingReader reader = recording.reader();
 		this.header = reader.header();
 		int delayMillis = config.s2cDelayMillis >= 0 ? config.s2cDelayMillis : header.pingMillis();
 		this.feed = new RecordFeed(reader, tickEndId, C2SDecoder.playId(new ServerboundPlayerLoadedPacket()), delayMillis * 1000L);
 		this.connection = new ReplayConnection(config.serverResourcePacks);
+		this.motion = new MotionReplayer(config.preprocess.snapTeleportsEnabled());
 		this.actions = new ActionReplayer(minecraft);
-		this.filter = new ReplayFilter(config.sanitizeReplay, slotPlan);
+		this.preprocessor = new ReplayPreprocessor(config.preprocess, preprocessPlan);
 	}
 
 	static void start(Job job, Minecraft minecraft, VirtualClock clock) throws IOException {
@@ -157,39 +163,41 @@ public final class ReplaySession {
 		if (player != lastPlayer) {
 			motion.reset();
 			actions.reset();
-			filter.reset();
+			preprocessor.reset();
 			lastPlayer = player;
 		}
 		if (connection.takeTeleported()) {
 			motion.onServerTeleport();
-			filter.onServerTeleport();
+			preprocessor.onServerTeleport();
 		}
 		List<TickGroup> due = feed.takeTicksUntil(replayMicros + TICK_TOLERANCE_MICROS);
-		TickGroup lookahead = feed.peekNextTick();
-		List<Packet<?>> lookaheadPackets = lookahead == null ? List.of() : decodeGroup(lookahead, false);
-		ReplayFilter.Context ctx = filterContext(player);
+		List<TickGroup> futureGroups = feed.peekNextTicks(ReplayPreprocessor.LOOKAHEAD_TICKS);
+		@SuppressWarnings("unchecked")
+		List<Packet<?>>[] futureCache = new List[futureGroups.size()];
+		PreprocessContext baseCtx = preprocessContext(player);
 		List<Packet<?>> packets = new ArrayList<>();
 		boolean snapMainHand = false;
 		boolean anyActivity = false;
 		boolean nextHasClick0 = false;
 		if (due.isEmpty()) {
-			ReplayFilter.Result filtered = filter.filterTick(List.of(), lookaheadPackets, ctx);
-			packets.addAll(filtered.packets());
-			snapMainHand = filtered.snapMainHand();
-			anyActivity = filtered.anyActivity();
-			nextHasClick0 = filtered.nextHasClick0();
+			PreprocessContext ctx = baseCtx.withLookahead(tickLookahead(List.of(), 0, futureGroups, futureCache));
+			ReplayPreprocessor.Result preprocessed = preprocessor.processTick(List.of(), ctx);
+			packets.addAll(preprocessed.packets());
+			snapMainHand = preprocessed.snapMainHand();
+			anyActivity = preprocessed.anyActivity();
+			nextHasClick0 = preprocessed.nextHasClick0();
 		} else {
 			List<List<Packet<?>>> decodedDue = new ArrayList<>(due.size());
 			for (TickGroup tick : due) {
 				decodedDue.add(decodeGroup(tick, true));
 			}
 			for (int i = 0; i < decodedDue.size(); i++) {
-				List<Packet<?>> next = i + 1 < decodedDue.size() ? decodedDue.get(i + 1) : lookaheadPackets;
-				ReplayFilter.Result filtered = filter.filterTick(decodedDue.get(i), next, ctx);
-				packets.addAll(filtered.packets());
-				snapMainHand |= filtered.snapMainHand();
-				anyActivity |= filtered.anyActivity();
-				nextHasClick0 = filtered.nextHasClick0();
+				PreprocessContext ctx = baseCtx.withLookahead(tickLookahead(decodedDue, i + 1, futureGroups, futureCache));
+				ReplayPreprocessor.Result preprocessed = preprocessor.processTick(decodedDue.get(i), ctx);
+				packets.addAll(preprocessed.packets());
+				snapMainHand |= preprocessed.snapMainHand();
+				anyActivity |= preprocessed.anyActivity();
+				nextHasClick0 = preprocessed.nextHasClick0();
 			}
 		}
 		labels.onTick(due.size(), packets);
@@ -204,14 +212,48 @@ public final class ReplaySession {
 		}
 		motion.beforeTick(player);
 		if (minecraft.gameMode != null) {
-			actions.replayTick(player, tickAction, snapMainHand, anyActivity, nextHasClick0, config.sanitizeReplay);
+			actions.replayTick(player, tickAction, snapMainHand, anyActivity, nextHasClick0,
+				config.preprocess.outOfWorldDigsEnabled(), config.preprocess.autoCloseInventoryEnabled());
 		}
 	}
 
-	private ReplayFilter.Context filterContext(LocalPlayer player) {
+	private PreprocessContext preprocessContext(LocalPlayer player) {
 		int minY = player.level().getMinY();
 		int maxY = player.level().getMaxY() + 1;
-		return new ReplayFilter.Context(player.getEyePosition(), minY, maxY, actions.isDigging());
+		return new PreprocessContext(player.getEyePosition(), minY, maxY, actions.isDigging(),
+			new LiveActionRaycast(player, player.level()), TickLookahead.EMPTY);
+	}
+
+	private TickLookahead tickLookahead(List<List<Packet<?>>> decodedDue, int startDueIdx,
+										List<TickGroup> futureGroups, @Nullable List<Packet<?>>[] futureCache) {
+		int dueRemaining = Math.max(0, decodedDue.size() - startDueIdx);
+		int total = dueRemaining + futureGroups.size();
+		if (total == 0) {
+			return TickLookahead.EMPTY;
+		}
+		return new TickLookahead() {
+			@Override
+			public int available() {
+				return total;
+			}
+
+			@Override
+			public List<Packet<?>> tick(int offset) {
+				if (offset < 0 || offset >= total) {
+					return List.of();
+				}
+				if (offset < dueRemaining) {
+					return decodedDue.get(startDueIdx + offset);
+				}
+				int futureIdx = offset - dueRemaining;
+				List<Packet<?>> cached = futureCache[futureIdx];
+				if (cached == null) {
+					cached = decodeGroup(futureGroups.get(futureIdx), false);
+					futureCache[futureIdx] = cached;
+				}
+				return cached;
+			}
+		};
 	}
 
 	/**
@@ -384,9 +426,9 @@ public final class ReplaySession {
 				if (episode.written() != stats.framesCaptured()) {
 					throw new IOException("Wrote " + episode.written() + " of " + stats.framesCaptured() + " frames");
 				}
-				Map<String, Long> filterStats = filter.stats(actions.inventoryAutoClosed(), motion.teleportsSnapped(), actions.abandonedDigsAborted());
-				EpisodeSummary.write(job, header, stats, filterStats, connection.decodeErrors(), c2sDecodeErrors, feed.gaps(), feed.warnings(), episode);
-				EncoderLog.LOGGER.info("Replay filter stats for {}: {}", job.name(), filterStats);
+				Map<String, Long> preprocessStats = preprocessor.stats(actions.inventoryAutoClosed(), motion.teleportsSnapped(), actions.abandonedDigsAborted());
+				EpisodeSummary.write(job, header, stats, preprocessStats, connection.decodeErrors(), c2sDecodeErrors, feed.gaps(), feed.warnings(), episode);
+				EncoderLog.LOGGER.info("Preprocess stats for {}: {}", job.name(), preprocessStats);
 			}
 			feed.close();
 		} catch (IOException e) {

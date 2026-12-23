@@ -53,8 +53,55 @@ public final class EncodeConfig {
 	public int s2cDelayMillis = -1;
 	/** Let the recorded server push its resource packs (downloads them). */
 	public boolean serverResourcePacks = false;
-	/** Sanitize non-vanilla anarchy client quirks during replay (1-tick flicks, offhand airplace, silent swaps, stuck inventory, out-of-world digs). */
-	public boolean sanitizeReplay = true;
+	/** Replay preprocessing options (cleaning client/bot quirks before rendering and labeling). */
+	public Preprocess preprocess = new Preprocess();
+
+	public static final class Preprocess {
+		/** Master switch for all replay preprocessing stages. */
+		public boolean enabled = true;
+		/** Discard idle hotbar slot switches that perform no main-hand action before switching away. */
+		public boolean slotPruning = true;
+		/** Cancel stationary rotation detours when the previous rotation already satisfies raycast and reach. */
+		public boolean rotationMerging = true;
+		/** Rewrite Grim offhand-swap airplace into direct main-hand placement without swapping. */
+		public boolean offhandAirplace = true;
+		/** Expand same-tick silent hotbar swaps across the next tick and snap the held item visually. */
+		public boolean silentSwapExpansion = true;
+		/** Drop out-of-world or impossible-reach digging packets and auto-abort abandoned digs. */
+		public boolean outOfWorldDigs = true;
+		/** Auto-close auto-opened inventory screens once movement, rotation, or world actions resume. */
+		public boolean autoCloseInventory = true;
+		/** Snap large teleports and server setbacks instead of sweeping through terrain. */
+		public boolean snapTeleports = true;
+
+		public boolean slotPruningEnabled() {
+			return enabled && slotPruning;
+		}
+
+		public boolean rotationMergingEnabled() {
+			return enabled && rotationMerging;
+		}
+
+		public boolean offhandAirplaceEnabled() {
+			return enabled && offhandAirplace;
+		}
+
+		public boolean silentSwapExpansionEnabled() {
+			return enabled && silentSwapExpansion;
+		}
+
+		public boolean outOfWorldDigsEnabled() {
+			return enabled && outOfWorldDigs;
+		}
+
+		public boolean autoCloseInventoryEnabled() {
+			return enabled && autoCloseInventory;
+		}
+
+		public boolean snapTeleportsEnabled() {
+			return enabled && snapTeleports;
+		}
+	}
 
 	public static final class Rgb {
 		/**
@@ -142,6 +189,9 @@ public final class EncodeConfig {
 		requirePrecision("opticalFlow", opticalFlow.precision, List.of("f16", "f32", "q16"));
 		requirePrecision("sceneFlow", sceneFlow.precision, List.of("f16", "f32", "q16"));
 		requirePrecision("depth", depth.precision, List.of("f16", "f32"));
+		if (preprocess == null) {
+			preprocess = new Preprocess();
+		}
 		return this;
 	}
 

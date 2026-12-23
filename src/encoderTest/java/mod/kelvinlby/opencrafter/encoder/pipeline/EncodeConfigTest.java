@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -45,5 +46,19 @@ class EncodeConfigTest {
 		EncodeConfig config = new EncodeConfig();
 		config.depth.precision = "q16";
 		assertThrows(IllegalArgumentException.class, config::validated);
+	}
+
+	@Test
+	void preprocessOptionsAllowPartialOverridesAndMasterSwitch() {
+		EncodeConfig partial = EncodeConfig.fromJson("{\"preprocess\": {\"rotationMerging\": false}}").validated();
+		assertTrue(partial.preprocess.enabled);
+		assertTrue(partial.preprocess.slotPruningEnabled());
+		assertFalse(partial.preprocess.rotationMergingEnabled());
+		assertTrue(partial.preprocess.offhandAirplaceEnabled());
+
+		EncodeConfig disabled = EncodeConfig.fromJson("{\"preprocess\": {\"enabled\": false}}").validated();
+		assertFalse(disabled.preprocess.slotPruningEnabled());
+		assertFalse(disabled.preprocess.rotationMergingEnabled());
+		assertFalse(disabled.preprocess.snapTeleportsEnabled());
 	}
 }

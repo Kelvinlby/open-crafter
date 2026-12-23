@@ -115,8 +115,8 @@ final class RecordFeed implements AutoCloseable {
 		return ticks.takeUntil(micros);
 	}
 
-	@Nullable TickGroup peekNextTick() {
-		return ticks.peekNext();
+	List<TickGroup> peekNextTicks(int maxCount) {
+		return ticks.peekNext(maxCount);
 	}
 
 	long gaps() {

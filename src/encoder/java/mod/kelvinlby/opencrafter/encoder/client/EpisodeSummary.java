@@ -25,7 +25,7 @@ final class EpisodeSummary {
 	private EpisodeSummary() {
 	}
 
-	static void write(Job job, McrecHeader header, ReplayStats stats, Map<String, Long> filterStats,
+	static void write(Job job, McrecHeader header, ReplayStats stats, Map<String, Long> preprocessStats,
 					  long s2cDecodeErrors, long c2sDecodeErrors, long gaps,
 					  List<String> warnings, EpisodeWriter episode)
 		throws IOException {
@@ -41,7 +41,7 @@ final class EpisodeSummary {
 		summary.addProperty("graphics_backend", device.backendName());
 		summary.add("config", GSON.toJsonTree(job.config()));
 		summary.add("stats", GSON.toJsonTree(stats.toMap()));
-		summary.add("replay_filter", GSON.toJsonTree(filterStats));
+		summary.add("preprocess", GSON.toJsonTree(preprocessStats));
 		JsonObject problems = new JsonObject();
 		problems.addProperty("s2c_decode_errors", s2cDecodeErrors);
 		problems.addProperty("c2s_decode_errors", c2sDecodeErrors);

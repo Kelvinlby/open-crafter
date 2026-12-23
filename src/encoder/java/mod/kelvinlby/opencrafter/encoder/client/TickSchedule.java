@@ -34,6 +34,20 @@ final class TickSchedule {
 		return pending.peekFirst();
 	}
 
+	List<TickGroup> peekNext(int maxCount) {
+		if (pending.isEmpty() || maxCount <= 0) {
+			return List.of();
+		}
+		List<TickGroup> out = new ArrayList<>(Math.min(maxCount, pending.size()));
+		for (TickGroup tick : pending) {
+			out.add(tick);
+			if (out.size() >= maxCount) {
+				break;
+			}
+		}
+		return out;
+	}
+
 	List<TickGroup> takeUntil(long micros) {
 		List<TickGroup> due = new ArrayList<>();
 		while (!pending.isEmpty()) {

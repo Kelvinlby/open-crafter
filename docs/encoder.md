@@ -203,7 +203,17 @@ Any key left out keeps its default.
   "chunkSettleFrames": 30,
   "startSeconds": 0, "maxSeconds": 0,
   "s2cDelayMillis": -1,
-  "serverResourcePacks": false
+  "serverResourcePacks": false,
+  "preprocess": {
+    "enabled": true,
+    "slotPruning": true,
+    "rotationMerging": true,
+    "offhandAirplace": true,
+    "silentSwapExpansion": true,
+    "outOfWorldDigs": true,
+    "autoCloseInventory": true,
+    "snapTeleports": true
+  }
 }
 ```
 
@@ -225,6 +235,7 @@ Any key left out keeps its default.
 | `startSeconds`, `maxSeconds` | skip / limit captured recording time (0 = all) |
 | `s2cDelayMillis` | how long server packets take to reach the replayed client; -1 = the recording's ping |
 | `serverResourcePacks` | let the recorded server push resource packs (downloads them) |
+| `preprocess` | replay preprocessing toggles (`enabled` master switch plus per-pass `slotPruning`, `rotationMerging`, `offhandAirplace`, `silentSwapExpansion`, `outOfWorldDigs`, `autoCloseInventory`, `snapTeleports`, all `true` by default) |
 
 **Choosing the RGB format.** Minecraft's pixel-art textures carry much of their detail in colour:
 converting to 4:2:0 alone, before any compression, limits a frame to about 35.7 dB RGB PSNR, so

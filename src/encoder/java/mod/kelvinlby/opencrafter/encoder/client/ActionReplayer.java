@@ -77,8 +77,8 @@ final class ActionReplayer {
 
 	/** Re-enacts one tick's actions, in the order they were sent (screens open or not). */
 	void replayTick(LocalPlayer player, List<Packet<?>> actions, boolean snapMainHand, boolean anyActivity,
-					boolean nextHasClick0, boolean sanitize) {
-		if (sanitize) {
+					boolean nextHasClick0, boolean abortAbandonedDigs, boolean autoCloseInventory) {
+		if (abortAbandonedDigs) {
 			abortAbandonedDig(player, actions);
 		}
 		continueDigging(player, actions);
@@ -96,7 +96,7 @@ final class ActionReplayer {
 		if (snapMainHand) {
 			snapMainHand(player);
 		}
-		if (sanitize) {
+		if (autoCloseInventory) {
 			updateAutoInventory(player, clicked0ThisTick, anyActivity, nextHasClick0);
 		}
 	}
