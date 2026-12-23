@@ -13,6 +13,7 @@ import net.minecraft.network.protocol.game.ServerboundPlayerInputPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Input;
 
 import java.util.ArrayList;
@@ -29,6 +30,7 @@ final class ReplayLabels {
 	private final List<Map<String, Object>> events = new ArrayList<>();
 	private Input input = Input.EMPTY;
 	private float yaw;
+	private boolean yawKnown;
 	private float pitch;
 	private int hotbar = -1;
 	private int ticks;
@@ -66,8 +68,15 @@ final class ReplayLabels {
 		switch (packet) {
 			case ServerboundPlayerInputPacket in -> input = in.input();
 			case ServerboundMovePlayerPacket move when move.hasRotation() -> {
-				yaw = move.getYRot(yaw);
-				pitch = move.getXRot(pitch);
+				float rawYaw = move.getYRot(yaw);
+				if (Float.isFinite(rawYaw)) {
+					yaw = yawKnown ? MotionReplayer.shortestTarget(yaw, rawYaw) : Mth.wrapDegrees(rawYaw);
+					yawKnown = true;
+				}
+				float rawPitch = move.getXRot(pitch);
+				if (Float.isFinite(rawPitch)) {
+					pitch = Mth.clamp(rawPitch, -90.0F, 90.0F);
+				}
 			}
 			case ServerboundSetCarriedItemPacket carried -> {
 				hotbar = carried.getSlot();
