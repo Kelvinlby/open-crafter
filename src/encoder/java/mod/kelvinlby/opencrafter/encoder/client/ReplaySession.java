@@ -106,6 +106,7 @@ public final class ReplaySession {
 		this.minecraft = minecraft;
 		this.clock = clock;
 		Recording recording = Recording.open(job.recordingPath());
+		SlotSelectionPlan slotPlan = config.sanitizeReplay ? SlotSelectionPlan.analyze(recording) : SlotSelectionPlan.PASSTHROUGH;
 		int tickEndId = C2SDecoder.playId(ServerboundClientTickEndPacket.INSTANCE);
 		RecordingReader reader = recording.reader();
 		this.header = reader.header();
@@ -113,7 +114,7 @@ public final class ReplaySession {
 		this.feed = new RecordFeed(reader, tickEndId, C2SDecoder.playId(new ServerboundPlayerLoadedPacket()), delayMillis * 1000L);
 		this.connection = new ReplayConnection(config.serverResourcePacks);
 		this.actions = new ActionReplayer(minecraft);
-		this.filter = new ReplayFilter(config.sanitizeReplay);
+		this.filter = new ReplayFilter(config.sanitizeReplay, slotPlan);
 	}
 
 	static void start(Job job, Minecraft minecraft, VirtualClock clock) throws IOException {

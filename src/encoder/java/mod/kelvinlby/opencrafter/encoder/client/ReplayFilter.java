@@ -52,20 +52,28 @@ final class ReplayFilter {
 	}
 
 	private final boolean enabled;
+	private final SlotSelectionPlan slotPlan;
 	private @Nullable Rotation prevRot;
 	private @Nullable Vec3 prevPos;
 	private @Nullable Vec3 prevVehiclePos;
 	private @Nullable Rotation prevActivityRot;
 	private boolean dropNextOffhandSwap;
 	private @Nullable ServerboundSetCarriedItemPacket deferredSwapBack;
+	private int slotSwitchOrdinal;
 
 	private long flicksSuppressed;
 	private long offhandAirplacesRewritten;
+	private long idleSlotSwitchesDropped;
 	private long silentSwapsExpanded;
 	private long outOfWorldDigsDropped;
 
 	ReplayFilter(boolean enabled) {
+		this(enabled, SlotSelectionPlan.PASSTHROUGH);
+	}
+
+	ReplayFilter(boolean enabled, SlotSelectionPlan slotPlan) {
 		this.enabled = enabled;
+		this.slotPlan = slotPlan;
 	}
 
 	void reset() {
@@ -87,6 +95,7 @@ final class ReplayFilter {
 			return new Result(current, false, false, hasClick0(next));
 		}
 		List<Packet<?>> packets = filterOutOfWorldDigs(current, ctx);
+		packets = pruneIdleSlotSwitches(packets);
 		packets = suppressRotationFlicks(packets, next);
 		packets = rewriteOffhandAirplace(packets, next);
 		SwapOutcome swaps = expandSilentSwaps(packets, next);
@@ -99,12 +108,36 @@ final class ReplayFilter {
 		Map<String, Long> map = new LinkedHashMap<>();
 		map.put("flicks_suppressed", flicksSuppressed);
 		map.put("offhand_airplaces_rewritten", offhandAirplacesRewritten);
+		map.put("idle_slot_switches_dropped", idleSlotSwitchesDropped);
 		map.put("silent_swaps_expanded", silentSwapsExpanded);
 		map.put("out_of_world_digs_dropped", outOfWorldDigsDropped);
 		map.put("inventory_auto_closed", inventoryAutoClosed);
 		map.put("teleports_snapped", teleportsSnapped);
 		map.put("abandoned_digs_aborted", abandonedDigsAborted);
 		return map;
+	}
+
+	// ---- 0. Idle hotbar slot switch pruning (from pre-pass plan) ----
+
+	private List<Packet<?>> pruneIdleSlotSwitches(List<Packet<?>> packets) {
+		List<Packet<?>> out = null;
+		for (int i = 0; i < packets.size(); i++) {
+			Packet<?> packet = packets.get(i);
+			if (packet instanceof ServerboundSetCarriedItemPacket carried) {
+				int ordinal = slotSwitchOrdinal++;
+				if (!slotPlan.shouldKeep(ordinal, carried.getSlot())) {
+					if (out == null) {
+						out = new ArrayList<>(packets.subList(0, i));
+					}
+					idleSlotSwitchesDropped++;
+					continue;
+				}
+			}
+			if (out != null) {
+				out.add(packet);
+			}
+		}
+		return out == null ? packets : out;
 	}
 
 	// ---- 1. Out-of-world / impossible-reach digging ----
@@ -375,14 +408,10 @@ final class ReplayFilter {
 				return new SwapOutcome(expanded, true);
 			}
 		}
-		// Fast 1-tick swap across consecutive ticks (T: switch + act, T+1: switch away) or multi-placement after swap:
-		// snap main-hand visual so the placed/used item is visibly held rather than dipping the previous item.
+		// Snap main-hand visual whenever a kept slot switch acts in the same tick, so the
+		// placed/used item is immediately held at full height instead of dipping the previous item.
 		if (slotCount >= 1 && hasWorldAction(work, firstSlotIdx + 1, work.size())) {
-			ServerboundSetCarriedItemPacket active = (ServerboundSetCarriedItemPacket) work.get(lastSlotIdx);
-			Integer nextSlot = leadingSlotSwitch(next);
-			if ((nextSlot != null && nextSlot != active.getSlot()) || countPlacements(work) >= 2) {
-				snap = true;
-			}
+			snap = true;
 		}
 		return new SwapOutcome(work, snap);
 	}
@@ -396,20 +425,16 @@ final class ReplayFilter {
 		return -1;
 	}
 
-	private static boolean startsWithSlotSwitch(List<Packet<?>> packets) {
-		return leadingSlotSwitch(packets) != null;
-	}
-
-	private static @Nullable Integer leadingSlotSwitch(List<Packet<?>> packets) {
+	private boolean startsWithSlotSwitch(List<Packet<?>> packets) {
 		for (Packet<?> p : packets) {
-			if (p instanceof ServerboundSetCarriedItemPacket carried) {
-				return carried.getSlot();
+			if (p instanceof ServerboundSetCarriedItemPacket) {
+				return true;
 			}
 			if (isWorldAction(p) || p instanceof ServerboundPunchPacket || p instanceof ServerboundContainerClickPacket) {
-				return null;
+				return false;
 			}
 		}
-		return null;
+		return false;
 	}
 
 	private static boolean hasWorldAction(List<Packet<?>> packets, int from, int to) {
@@ -419,16 +444,6 @@ final class ReplayFilter {
 			}
 		}
 		return false;
-	}
-
-	private static int countPlacements(List<Packet<?>> packets) {
-		int count = 0;
-		for (Packet<?> p : packets) {
-			if (p instanceof ServerboundUseItemOnPacket) {
-				count++;
-			}
-		}
-		return count;
 	}
 
 	private static boolean isWorldAction(Packet<?> p) {
