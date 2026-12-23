@@ -27,10 +27,15 @@ import java.util.List;
  * server's packets.
  */
 final class MotionReplayer {
+	/** Single-tick displacement above this (blocks^2) is a teleport/setback: snap instead of colliding across the world. */
+	private static final double TELEPORT_DIST_SQ = 25.0;
+
 	private final ReplayInput input = new ReplayInput();
 	private final List<Packet<?>> pendingPackets = new ArrayList<>();
 	private @Nullable Vec3 target;
 	private boolean targetThisTick;
+	private boolean serverTeleported;
+	private long teleportsSnapped;
 	private @Nullable ServerboundMoveVehiclePacket vehicleMove;
 	private boolean steerVehicleNextMove;
 	private boolean steerNextMove;
@@ -81,6 +86,9 @@ final class MotionReplayer {
 			return delta;
 		}
 		steerNextMove = false;
+		if (target.distanceToSqr(player.position()) > TELEPORT_DIST_SQ) {
+			return Vec3.ZERO;
+		}
 		return target.subtract(player.position());
 	}
 
@@ -126,10 +134,34 @@ final class MotionReplayer {
 			return;
 		}
 		Vec3 before = new Vec3(player.xo, player.yo, player.zo);
+		boolean snap = serverTeleported || target.distanceToSqr(before) > TELEPORT_DIST_SQ;
+		serverTeleported = false;
 		player.setPos(target);
-		player.setDeltaMovement(target.subtract(before));
+		if (snap) {
+			player.xo = target.x;
+			player.yo = target.y;
+			player.zo = target.z;
+			player.xOld = target.x;
+			player.yOld = target.y;
+			player.zOld = target.z;
+			player.setDeltaMovement(Vec3.ZERO);
+			teleportsSnapped++;
+		} else {
+			player.setDeltaMovement(target.subtract(before));
+		}
 		player.setOnGround(onGround);
 		player.horizontalCollision = horizontalCollision;
+	}
+
+	/** Server sent a teleport/setback: drop stale pre-teleport target so steer() never pulls the player back. */
+	void onServerTeleport() {
+		target = null;
+		targetThisTick = false;
+		serverTeleported = true;
+	}
+
+	long teleportsSnapped() {
+		return teleportsSnapped;
 	}
 
 	/**
@@ -166,6 +198,7 @@ final class MotionReplayer {
 	void reset() {
 		target = null;
 		targetThisTick = false;
+		serverTeleported = false;
 		vehicleMove = null;
 		rotationKnown = false;
 		sprinting = null;

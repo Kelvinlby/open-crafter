@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
+import java.util.Map;
 
 /** {@code episode.json}: what was replayed, how, and what came out. Written last, so its presence means the episode is complete. */
 final class EpisodeSummary {
@@ -24,7 +25,8 @@ final class EpisodeSummary {
 	private EpisodeSummary() {
 	}
 
-	static void write(Job job, McrecHeader header, ReplayStats stats, long s2cDecodeErrors, long c2sDecodeErrors, long gaps,
+	static void write(Job job, McrecHeader header, ReplayStats stats, Map<String, Long> filterStats,
+					  long s2cDecodeErrors, long c2sDecodeErrors, long gaps,
 					  List<String> warnings, EpisodeWriter episode)
 		throws IOException {
 		JsonObject summary = new JsonObject();
@@ -39,6 +41,7 @@ final class EpisodeSummary {
 		summary.addProperty("graphics_backend", device.backendName());
 		summary.add("config", GSON.toJsonTree(job.config()));
 		summary.add("stats", GSON.toJsonTree(stats.toMap()));
+		summary.add("replay_filter", GSON.toJsonTree(filterStats));
 		JsonObject problems = new JsonObject();
 		problems.addProperty("s2c_decode_errors", s2cDecodeErrors);
 		problems.addProperty("c2s_decode_errors", c2sDecodeErrors);

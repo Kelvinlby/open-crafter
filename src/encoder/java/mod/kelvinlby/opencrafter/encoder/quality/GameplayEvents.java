@@ -32,7 +32,16 @@ final class GameplayEvents {
 				case 1 -> attack.add(time);
 				case 41 -> {
 					int action = data[1] & 255;
-					if (action == 0 || action == 3) digging.add(time);
+					if (action == 0 || action == 3) {
+						boolean inWorld = true;
+						if (data.length >= 10) {
+							long packed = ByteBuffer.wrap(data).getLong(2);
+							int y = (int) (packed & 0xFFF);
+							if (y >= 2048) y -= 4096;
+							inWorld = y >= -64 && y <= 320;
+						}
+						if (inWorld) digging.add(time);
+					}
 					if (action == 8) attack.add(time); // spear stab
 				}
 				case 66 -> {

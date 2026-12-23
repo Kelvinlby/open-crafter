@@ -1,7 +1,9 @@
 package mod.kelvinlby.opencrafter.encoder.client;
 
+import mod.kelvinlby.opencrafter.encoder.EncoderLog;
 import mod.kelvinlby.opencrafter.encoder.mixin.BlockStatePredictionHandlerAccessor;
 import mod.kelvinlby.opencrafter.encoder.mixin.ClientLevelAccessor;
+import mod.kelvinlby.opencrafter.encoder.mixin.FirstPersonHandsAndItemsAccessor;
 import mod.kelvinlby.opencrafter.encoder.mixin.MultiPlayerGameModeAccessor;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
@@ -24,6 +26,7 @@ import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.EntityHitResult;
@@ -40,27 +43,146 @@ import java.util.List;
  */
 final class ActionReplayer {
 	private static final float JUST_BELOW_BREAK = 0.999F;
+	private static final double MAX_ACTIVE_DIG_DIST_SQ = 64.0; // 8 blocks
+	private static final int MAX_IDLE_DIG_TICKS = 40;
+	private static final int MAX_INVENTORY_GRACE_TICKS = 20;
 
 	private final Minecraft minecraft;
 	private final ScreenPointer pointer = new ScreenPointer();
 	private @Nullable BlockPos digPos;
 	private @Nullable Direction digDirection;
+	private int idleDigTicks;
+	private boolean autoOpenedInventory;
+	private boolean inventoryDragging;
+	private boolean pendingInventoryClose;
+	private int inventoryGraceTicks;
+	private long inventoryAutoClosed;
+	private long abandonedDigsAborted;
 
 	ActionReplayer(Minecraft minecraft) {
 		this.minecraft = minecraft;
 	}
 
+	boolean isDigging() {
+		return digPos != null;
+	}
+
+	long inventoryAutoClosed() {
+		return inventoryAutoClosed;
+	}
+
+	long abandonedDigsAborted() {
+		return abandonedDigsAborted;
+	}
+
 	/** Re-enacts one tick's actions, in the order they were sent (screens open or not). */
-	void replayTick(LocalPlayer player, List<Packet<?>> actions) {
+	void replayTick(LocalPlayer player, List<Packet<?>> actions, boolean snapMainHand, boolean anyActivity,
+					boolean nextHasClick0, boolean sanitize) {
+		if (sanitize) {
+			abortAbandonedDig(player, actions);
+		}
 		continueDigging(player, actions);
+		boolean clicked0ThisTick = false;
 		for (Packet<?> packet : actions) {
-			replay(player, packet);
+			if (packet instanceof ServerboundContainerClickPacket click && click.containerId() == player.inventoryMenu.containerId) {
+				clicked0ThisTick = true;
+			}
+			try {
+				replay(player, packet);
+			} catch (RuntimeException e) {
+				EncoderLog.warnThrottled("replay-action", "Skipped a recorded action that failed to replay", e);
+			}
+		}
+		if (snapMainHand) {
+			snapMainHand(player);
+		}
+		if (sanitize) {
+			updateAutoInventory(player, clicked0ThisTick, anyActivity, nextHasClick0);
 		}
 	}
 
 	void reset() {
 		digPos = null;
 		digDirection = null;
+		idleDigTicks = 0;
+		autoOpenedInventory = false;
+		inventoryDragging = false;
+		pendingInventoryClose = false;
+		inventoryGraceTicks = 0;
+	}
+
+	private static void snapMainHand(LocalPlayer player) {
+		FirstPersonHandsAndItemsAccessor hands = (FirstPersonHandsAndItemsAccessor) player.firstPersonHandsAndItems();
+		hands.openCrafterEncoder$setMainHandItem(player.getMainHandItem());
+		hands.openCrafterEncoder$setMainHandHeight(1.0F);
+		hands.openCrafterEncoder$setOMainHandHeight(1.0F);
+	}
+
+	private void abortAbandonedDig(LocalPlayer player, List<Packet<?>> actions) {
+		if (digPos == null) {
+			return;
+		}
+		boolean active = actions.contains(ServerboundPunchPacket.INSTANCE) || hasDigAction(actions);
+		idleDigTicks = active ? 0 : idleDigTicks + 1;
+		ClientLevel level = minecraft.level;
+		boolean stale = level == null
+			|| digPos.getY() < level.getMinY()
+			|| digPos.getY() > level.getMaxY()
+			|| level.getBlockState(digPos).isAir()
+			|| digPos.distToCenterSqr(player.getEyePosition()) > MAX_ACTIVE_DIG_DIST_SQ
+			|| idleDigTicks > MAX_IDLE_DIG_TICKS;
+		if (stale) {
+			MultiPlayerGameMode gameMode = minecraft.gameMode;
+			if (gameMode != null && gameMode.isDestroying()) {
+				gameMode.stopDestroyBlock();
+			}
+			digPos = null;
+			digDirection = null;
+			idleDigTicks = 0;
+			abandonedDigsAborted++;
+		}
+	}
+
+	private void updateAutoInventory(LocalPlayer player, boolean clicked0ThisTick, boolean anyActivity, boolean nextHasClick0) {
+		if (!(minecraft.gui.screen() instanceof InventoryScreen)) {
+			autoOpenedInventory = false;
+			inventoryDragging = false;
+			pendingInventoryClose = false;
+			inventoryGraceTicks = 0;
+			return;
+		}
+		if (!autoOpenedInventory) {
+			return;
+		}
+		boolean carrying = !player.containerMenu.getCarried().isEmpty();
+		boolean inProgress = carrying || inventoryDragging || (clicked0ThisTick && nextHasClick0);
+		if (anyActivity) {
+			pendingInventoryClose = true;
+		}
+		if (!pendingInventoryClose) {
+			inventoryGraceTicks = 0;
+			return;
+		}
+		if (inProgress) {
+			if (++inventoryGraceTicks > MAX_INVENTORY_GRACE_TICKS) {
+				closeAutoInventory(player);
+			}
+			return;
+		}
+		// Close immediately once no click is finishing on this tick; if a click just completed the
+		// action on this tick, let this frame show the finished state and close on the next tick.
+		if (!clicked0ThisTick) {
+			closeAutoInventory(player);
+		}
+	}
+
+	private void closeAutoInventory(LocalPlayer player) {
+		player.closeContainer();
+		autoOpenedInventory = false;
+		inventoryDragging = false;
+		pendingInventoryClose = false;
+		inventoryGraceTicks = 0;
+		inventoryAutoClosed++;
 	}
 
 	private void replay(LocalPlayer player, Packet<?> packet) {
@@ -105,6 +227,7 @@ final class ActionReplayer {
 		boolean digging = gameMode.isDestroying();
 		digPos = digging ? action.getPos() : null;
 		digDirection = digging ? action.getDirection() : null;
+		idleDigTicks = 0;
 	}
 
 	/**
@@ -211,10 +334,18 @@ final class ActionReplayer {
 	private void replayContainerClick(LocalPlayer player, MultiPlayerGameMode gameMode, ServerboundContainerClickPacket click) {
 		if (click.containerId() == player.inventoryMenu.containerId && minecraft.gui.screen() == null) {
 			minecraft.gui.setScreen(new InventoryScreen(player));
+			autoOpenedInventory = true;
+			inventoryDragging = false;
+			pendingInventoryClose = false;
+			inventoryGraceTicks = 0;
 		}
 		if (player.containerMenu.containerId != click.containerId()) {
 			player.connection.send(click);
 			return;
+		}
+		if (click.containerId() == player.inventoryMenu.containerId && click.containerInput() == ContainerInput.QUICK_CRAFT) {
+			int stage = click.buttonNum() & 3;
+			inventoryDragging = stage != 2;
 		}
 		pointer.pointAt(minecraft, click.slotNum());
 		gameMode.handleContainerInput(click.containerId(), click.slotNum(), click.buttonNum(), click.containerInput(), player);
@@ -222,6 +353,12 @@ final class ActionReplayer {
 
 	private void replayContainerClose(LocalPlayer player, ServerboundContainerClosePacket close) {
 		if (minecraft.gui.screen() != null && player.containerMenu.containerId == close.getContainerId()) {
+			if (close.getContainerId() == player.inventoryMenu.containerId) {
+				autoOpenedInventory = false;
+				inventoryDragging = false;
+				pendingInventoryClose = false;
+				inventoryGraceTicks = 0;
+			}
 			player.closeContainer();
 		} else {
 			player.connection.send(close);

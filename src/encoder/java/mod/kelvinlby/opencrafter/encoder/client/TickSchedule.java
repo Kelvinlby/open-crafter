@@ -1,5 +1,7 @@
 package mod.kelvinlby.opencrafter.encoder.client;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,6 +28,10 @@ final class TickSchedule {
 
 	boolean isEmpty() {
 		return pending.isEmpty();
+	}
+
+	@Nullable TickGroup peekNext() {
+		return pending.peekFirst();
 	}
 
 	List<TickGroup> takeUntil(long micros) {

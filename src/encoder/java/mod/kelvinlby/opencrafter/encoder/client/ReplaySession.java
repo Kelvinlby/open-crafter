@@ -79,6 +79,7 @@ public final class ReplaySession {
 	private final ReplayConnection connection;
 	private final MotionReplayer motion = new MotionReplayer();
 	private final ActionReplayer actions;
+	private final ReplayFilter filter;
 	private final ReplayLabels labels = new ReplayLabels();
 	private final ChunkSettler settler = new ChunkSettler();
 	private final ReplayStats stats = new ReplayStats();
@@ -112,6 +113,7 @@ public final class ReplaySession {
 		this.feed = new RecordFeed(reader, tickEndId, C2SDecoder.playId(new ServerboundPlayerLoadedPacket()), delayMillis * 1000L);
 		this.connection = new ReplayConnection(config.serverResourcePacks);
 		this.actions = new ActionReplayer(minecraft);
+		this.filter = new ReplayFilter(config.sanitizeReplay);
 	}
 
 	static void start(Job job, Minecraft minecraft, VirtualClock clock) throws IOException {
@@ -154,10 +156,41 @@ public final class ReplaySession {
 		if (player != lastPlayer) {
 			motion.reset();
 			actions.reset();
+			filter.reset();
 			lastPlayer = player;
 		}
+		if (connection.takeTeleported()) {
+			motion.onServerTeleport();
+			filter.onServerTeleport();
+		}
 		List<TickGroup> due = feed.takeTicksUntil(replayMicros + TICK_TOLERANCE_MICROS);
-		List<Packet<?>> packets = decode(due);
+		TickGroup lookahead = feed.peekNextTick();
+		List<Packet<?>> lookaheadPackets = lookahead == null ? List.of() : decodeGroup(lookahead, false);
+		ReplayFilter.Context ctx = filterContext(player);
+		List<Packet<?>> packets = new ArrayList<>();
+		boolean snapMainHand = false;
+		boolean anyActivity = false;
+		boolean nextHasClick0 = false;
+		if (due.isEmpty()) {
+			ReplayFilter.Result filtered = filter.filterTick(List.of(), lookaheadPackets, ctx);
+			packets.addAll(filtered.packets());
+			snapMainHand = filtered.snapMainHand();
+			anyActivity = filtered.anyActivity();
+			nextHasClick0 = filtered.nextHasClick0();
+		} else {
+			List<List<Packet<?>>> decodedDue = new ArrayList<>(due.size());
+			for (TickGroup tick : due) {
+				decodedDue.add(decodeGroup(tick, true));
+			}
+			for (int i = 0; i < decodedDue.size(); i++) {
+				List<Packet<?>> next = i + 1 < decodedDue.size() ? decodedDue.get(i + 1) : lookaheadPackets;
+				ReplayFilter.Result filtered = filter.filterTick(decodedDue.get(i), next, ctx);
+				packets.addAll(filtered.packets());
+				snapMainHand |= filtered.snapMainHand();
+				anyActivity |= filtered.anyActivity();
+				nextHasClick0 = filtered.nextHasClick0();
+			}
+		}
 		labels.onTick(due.size(), packets);
 		stats.onRecordedTicks(due.size());
 		List<Packet<?>> tickAction = new ArrayList<>();
@@ -170,8 +203,14 @@ public final class ReplaySession {
 		}
 		motion.beforeTick(player);
 		if (minecraft.gameMode != null) {
-			actions.replayTick(player, tickAction);
+			actions.replayTick(player, tickAction, snapMainHand, anyActivity, nextHasClick0, config.sanitizeReplay);
 		}
+	}
+
+	private ReplayFilter.Context filterContext(LocalPlayer player) {
+		int minY = player.level().getMinY();
+		int maxY = player.level().getMaxY() + 1;
+		return new ReplayFilter.Context(player.getEyePosition(), minY, maxY, actions.isDigging());
 	}
 
 	/**
@@ -344,7 +383,9 @@ public final class ReplaySession {
 				if (episode.written() != stats.framesCaptured()) {
 					throw new IOException("Wrote " + episode.written() + " of " + stats.framesCaptured() + " frames");
 				}
-				EpisodeSummary.write(job, header, stats, connection.decodeErrors(), c2sDecodeErrors, feed.gaps(), feed.warnings(), episode);
+				Map<String, Long> filterStats = filter.stats(actions.inventoryAutoClosed(), motion.teleportsSnapped(), actions.abandonedDigsAborted());
+				EpisodeSummary.write(job, header, stats, filterStats, connection.decodeErrors(), c2sDecodeErrors, feed.gaps(), feed.warnings(), episode);
+				EncoderLog.LOGGER.info("Replay filter stats for {}: {}", job.name(), filterStats);
 			}
 			feed.close();
 		} catch (IOException e) {
@@ -357,17 +398,17 @@ public final class ReplaySession {
 
 	// ---- helpers ---------------------------------------------------------------------------------
 
-	private List<Packet<?>> decode(List<TickGroup> ticks) {
+	private List<Packet<?>> decodeGroup(TickGroup tick, boolean countErrors) {
 		ClientPacketListener listener = minecraft.getConnection();
-		List<Packet<?>> packets = new ArrayList<>();
+		List<Packet<?>> packets = new ArrayList<>(tick.records().size());
 		if (listener == null) {
 			return packets;
 		}
-		for (TickGroup tick : ticks) {
-			for (Rec rec : tick.records()) {
-				try {
-					packets.add(decoder.decodePlay(rec.data(), listener.registryAccess()));
-				} catch (RuntimeException e) {
+		for (Rec rec : tick.records()) {
+			try {
+				packets.add(decoder.decodePlay(rec.data(), listener.registryAccess()));
+			} catch (RuntimeException e) {
+				if (countErrors) {
 					c2sDecodeErrors++;
 					EncoderLog.warnThrottled("c2s-decode", "Skipped a recorded C2S packet that could not be decoded", e);
 				}

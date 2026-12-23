@@ -53,6 +53,8 @@ public final class EncodeConfig {
 	public int s2cDelayMillis = -1;
 	/** Let the recorded server push its resource packs (downloads them). */
 	public boolean serverResourcePacks = false;
+	/** Sanitize non-vanilla anarchy client quirks during replay (1-tick flicks, offhand airplace, silent swaps, stuck inventory, out-of-world digs). */
+	public boolean sanitizeReplay = true;
 
 	public static final class Rgb {
 		/**

@@ -8,6 +8,7 @@
 		"ClientLevelAccessor",
 		"DeltaTrackerTimerAccessor",
 		"EntityReplayMixin",
+		"FirstPersonHandsAndItemsAccessor",
 		"FramerateLimitTrackerMixin",
 		"LocalPlayerReplayMixin",
 		"MinecraftAccessor",

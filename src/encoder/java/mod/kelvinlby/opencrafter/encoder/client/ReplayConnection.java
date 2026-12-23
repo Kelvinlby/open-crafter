@@ -23,6 +23,7 @@ import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundLightUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
+import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
 import net.minecraft.network.protocol.login.ClientboundHelloPacket;
@@ -43,6 +44,7 @@ final class ReplayConnection extends Connection {
 	private final boolean serverResourcePacks;
 	private long decodeErrors;
 	private boolean sectionsTouched;
+	private boolean teleported;
 	private int chunks;
 
 	ReplayConnection(boolean serverResourcePacks) {
@@ -79,13 +81,23 @@ final class ReplayConnection extends Connection {
 		return touched;
 	}
 
+	/** True if the server sent a position teleport/setback since the last call. */
+	boolean takeTeleported() {
+		boolean value = teleported;
+		teleported = false;
+		return value;
+	}
+
 	@Override
 	protected void channelRead0(ChannelHandlerContext ctx, Packet<?> packet) {
 		if (!isLiveLinkOnly(packet)) {
 			if (packet instanceof ClientboundRespawnPacket || packet instanceof ClientboundLoginPacket) {
 				chunks = 0;
+				teleported = true;
 			} else if (packet instanceof ClientboundLevelChunkWithLightPacket) {
 				chunks++;
+			} else if (packet instanceof ClientboundPlayerPositionPacket) {
+				teleported = true;
 			}
 			sectionsTouched |= touchesSections(packet);
 			super.channelRead0(ctx, nativeKnownPacks(packet));
