@@ -4,8 +4,8 @@ import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.world.level.block.state.BlockState;
 
-import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.Arrays;
+import java.util.Objects;
 
 /**
  * Shared world-block hooks for modules that temporarily override meshed block states and submit
@@ -22,33 +22,54 @@ public final class WorldBlockHooks {
 		void submitWorld(SubmitNodeCollector collector, CameraRenderState camera);
 	}
 
-	private static final List<MeshedStateOverride> MESH_OVERRIDES = new CopyOnWriteArrayList<>();
-	private static final List<WorldSubmitter> WORLD_SUBMITTERS = new CopyOnWriteArrayList<>();
+	private static final Object LOCK = new Object();
+	private static volatile MeshedStateOverride[] overrides = new MeshedStateOverride[0];
+	private static volatile WorldSubmitter[] submitters = new WorldSubmitter[0];
 
 	private WorldBlockHooks() {
 	}
 
 	public static void registerMeshOverride(MeshedStateOverride override) {
-		MESH_OVERRIDES.add(override);
+		Objects.requireNonNull(override, "override");
+		synchronized (LOCK) {
+			MeshedStateOverride[] next = Arrays.copyOf(overrides, overrides.length + 1);
+			next[next.length - 1] = override;
+			overrides = next;
+		}
 	}
 
 	public static void registerWorldSubmitter(WorldSubmitter submitter) {
-		WORLD_SUBMITTERS.add(submitter);
+		Objects.requireNonNull(submitter, "submitter");
+		synchronized (LOCK) {
+			WorldSubmitter[] next = Arrays.copyOf(submitters, submitters.length + 1);
+			next[next.length - 1] = submitter;
+			submitters = next;
+		}
+	}
+
+	/** Package-private reset for unit tests. */
+	static void resetForTest() {
+		synchronized (LOCK) {
+			overrides = new MeshedStateOverride[0];
+			submitters = new WorldSubmitter[0];
+		}
 	}
 
 	/** What the chunk mesher draws at a position (safe to call from chunk meshing worker threads). */
 	public static BlockState meshedState(int x, int y, int z, BlockState state) {
+		MeshedStateOverride[] current = overrides;
 		BlockState result = state;
-		for (MeshedStateOverride override : MESH_OVERRIDES) {
-			result = override.meshedState(x, y, z, result);
+		for (int i = 0; i < current.length; i++) {
+			result = current[i].meshedState(x, y, z, result);
 		}
 		return result;
 	}
 
 	/** Inside the level's feature submission: draws all temporary world block models. */
 	public static void submitWorld(SubmitNodeCollector collector, CameraRenderState camera) {
-		for (WorldSubmitter submitter : WORLD_SUBMITTERS) {
-			submitter.submitWorld(collector, camera);
+		WorldSubmitter[] current = submitters;
+		for (int i = 0; i < current.length; i++) {
+			current[i].submitWorld(collector, camera);
 		}
 	}
 }

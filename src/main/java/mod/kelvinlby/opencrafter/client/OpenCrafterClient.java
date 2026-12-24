@@ -61,7 +61,7 @@ public final class OpenCrafterClient implements ClientModInitializer {
 		HandlerRegistry handlers = new HandlerRegistry();
 		Executor mainThread = task -> Minecraft.getInstance().execute(task);
 		BackendLifecycle lifecycle = new BackendLifecycle();
-		TransportModule transport = TransportModule.start(config.get().transport.copy(), handlers, lifecycle, mainThread);
+		TransportModule transport = TransportModule.create(handlers, lifecycle, mainThread);
 		ModContext context = new ModContext(handlers, new SensorRegistry(), transport.events(), lifecycle, framePublisher(transport),
 			new FrameAnnotators(), config, mainThread);
 		MODULES.forEach(module -> module.install(context));
@@ -70,6 +70,7 @@ public final class OpenCrafterClient implements ClientModInitializer {
 		SettingsScreen.install(config, transport, VISION.control());
 		SettingsCommand.register();
 		ClientLifecycleEvents.CLIENT_STOPPING.register(client -> shutdown(transport));
+		transport.open(config.get().transport.copy());
 		OpenCrafter.LOGGER.info("open-crafter ready with {} ops", handlers.all().size());
 	}
 

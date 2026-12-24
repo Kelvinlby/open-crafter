@@ -59,21 +59,36 @@ public final class TransportModule implements AutoCloseable, FramePublisher {
 		this.discoveryDir = discoveryDir;
 	}
 
+	/** Creates a transport without opening channels yet, so modules can register ops before discovery is published. */
+	public static TransportModule create(HandlerRegistry handlers, BackendLifecycle lifecycle, Executor mainThread) {
+		return create(handlers, lifecycle, mainThread, TransportPaths.discoveryDirectory());
+	}
+
+	/** Like {@link #create(HandlerRegistry, BackendLifecycle, Executor)} with an explicit discovery directory. */
+	public static TransportModule create(HandlerRegistry handlers, BackendLifecycle lifecycle, Executor mainThread, Path discoveryDir) {
+		return new TransportModule(handlers, lifecycle, mainThread, discoveryDir);
+	}
+
 	public static TransportModule start(TransportConfig config, HandlerRegistry handlers, BackendLifecycle lifecycle, Executor mainThread) {
 		return start(config, handlers, lifecycle, mainThread, TransportPaths.discoveryDirectory());
 	}
 
 	/** Like {@link #start(TransportConfig, HandlerRegistry, BackendLifecycle, Executor)} with an explicit discovery directory. */
 	public static TransportModule start(TransportConfig config, HandlerRegistry handlers, BackendLifecycle lifecycle, Executor mainThread, Path discoveryDir) {
-		TransportModule module = new TransportModule(handlers, lifecycle, mainThread, discoveryDir);
+		TransportModule module = create(handlers, lifecycle, mainThread, discoveryDir);
 		module.open(config);
 		return module;
+	}
+
+	/** Opens the frame ring, control socket, and discovery entry (call after all modules have registered ops). */
+	public synchronized void open(TransportConfig config) {
+		openChannels(config);
 	}
 
 	/** Closes every channel (disconnecting backends) and opens them again with {@code config}. */
 	public synchronized void reconfigure(TransportConfig config) {
 		closeChannels();
-		open(config);
+		openChannels(config);
 	}
 
 	/** Frames go to whichever ring is current, so a reconfigure never strands a module. */
@@ -145,7 +160,7 @@ public final class TransportModule implements AutoCloseable, FramePublisher {
 		closeChannels();
 	}
 
-	private void open(TransportConfig config) {
+	private void openChannels(TransportConfig config) {
 		token = config.token == null || config.token.isBlank() ? launchToken : config.token;
 		cleanStale();
 		ring = openRing(config);

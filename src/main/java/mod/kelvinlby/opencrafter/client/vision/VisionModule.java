@@ -34,7 +34,12 @@ public final class VisionModule implements ModModule, AutoCloseable {
 		flow = new FlowRenderer(VisionHooks.recorder());
 		capture = new VisionCapture(settings, publisher, stats, flow, context.annotators());
 		VisionHooks.install(capture, flow);
-		ClientTickEvents.END_CLIENT_TICK.register(client -> capture.onClientTick());
+		ClientTickEvents.END_CLIENT_TICK.register(client -> {
+			VisionCapture current = capture;
+			if (current != null) {
+				current.onClientTick();
+			}
+		});
 		context.config().onReplace((old, edited) -> settings.useRate(edited.vision.rateMode, edited.vision.fixedHz));
 		control = new VisionControl(settings, stats, publisher);
 		applyStartupStreams(control);
@@ -54,14 +59,11 @@ public final class VisionModule implements ModModule, AutoCloseable {
 	public void close() {
 		VisionHooks.uninstall();
 		VisionCapture currentCapture = capture;
-		capture = null;
-		if (currentCapture != null) {
-			currentCapture.close();
-		}
 		FlowRenderer currentFlow = flow;
+		capture = null;
 		flow = null;
-		if (currentFlow != null) {
-			currentFlow.close();
+		try (currentFlow; currentCapture) {
+			// Close capture (draining GPU readbacks) before releasing flow textures.
 		}
 	}
 

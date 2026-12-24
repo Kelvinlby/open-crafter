@@ -148,8 +148,14 @@ public final class VisionCapture implements AutoCloseable {
 	@Override
 	public void close() {
 		request = null;
-		readbacks.close();
-		rgbPass.close();
+		try {
+			readbacks.awaitInFlightIfAvailable();
+		} catch (RuntimeException e) {
+			OpenCrafter.LOGGER.warn("Failed to drain in-flight vision readbacks on close", e);
+		} finally {
+			try (rgbPass; readbacks) {
+			}
+		}
 	}
 
 	private record CaptureRequest(VisionSettings.Snapshot settings, long nanos, long clientTick) {

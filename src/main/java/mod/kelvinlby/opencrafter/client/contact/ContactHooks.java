@@ -12,7 +12,7 @@ import org.jspecify.annotations.Nullable;
 
 /** Static entry points for the contact mixins; each is a cheap no-op while no effect runs. */
 public final class ContactHooks {
-	private static @Nullable Installed installed;
+	private static volatile @Nullable Installed installed;
 
 	private ContactHooks() {
 	}

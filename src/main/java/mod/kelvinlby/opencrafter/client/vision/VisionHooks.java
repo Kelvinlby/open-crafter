@@ -44,6 +44,7 @@ public final class VisionHooks {
 	static void uninstall() {
 		capture = null;
 		flow = null;
+		RECORDER.beginFrame(false);
 	}
 
 	static MotionRecorder recorder() {

@@ -37,7 +37,7 @@ public final class ConfigStore {
 
 	public static ConfigStore load(Path file) {
 		ConfigStore store = new ConfigStore(file, readOrDefault(file));
-		store.save();
+		store.save(store.current);
 		return store;
 	}
 
@@ -47,9 +47,11 @@ public final class ConfigStore {
 
 	/** Applies a change and persists it. Saving happens on the calling thread; keep it off hot paths. */
 	public synchronized void update(Consumer<OpenCrafterConfig> change) {
-		change.accept(current);
-		current.normalize();
-		save();
+		OpenCrafterConfig next = copyOf(current);
+		change.accept(next);
+		next.normalize();
+		save(next);
+		current = next;
 	}
 
 	/** A deep, independent copy of the current settings to edit. */
@@ -63,16 +65,22 @@ public final class ConfigStore {
 		return copy;
 	}
 
-	/** Swaps in edited settings, persists them, then calls every listener with (old, new). */
+	/** Persists edited settings, swaps them in, then calls every listener with (old, new). */
 	public void replace(OpenCrafterConfig edited) {
 		edited.normalize();
 		OpenCrafterConfig old;
 		synchronized (this) {
 			old = current;
+			save(edited);
 			current = edited;
-			save();
 		}
-		listeners.forEach(listener -> listener.accept(old, edited));
+		for (BiConsumer<OpenCrafterConfig, OpenCrafterConfig> listener : listeners) {
+			try {
+				listener.accept(old, edited);
+			} catch (RuntimeException e) {
+				LOGGER.error("Config change listener failed", e);
+			}
+		}
 	}
 
 	/** Called after {@link #replace}, on the replacing thread, with the old and the new settings. */
@@ -80,7 +88,7 @@ public final class ConfigStore {
 		listeners.add(listener);
 	}
 
-	private synchronized void save() {
+	private synchronized void save(OpenCrafterConfig config) {
 		try {
 			Path parent = file.getParent();
 			if (parent != null) {
@@ -88,7 +96,7 @@ public final class ConfigStore {
 			}
 			Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
 			try (Writer writer = Files.newBufferedWriter(tmp)) {
-				GSON.toJson(current, writer);
+				GSON.toJson(config, writer);
 			}
 			moveReplacing(tmp, file);
 		} catch (IOException e) {

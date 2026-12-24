@@ -37,6 +37,10 @@ final class ReadbackSlot implements AutoCloseable {
 		return inFlight && pendingCopies == 0;
 	}
 
+	boolean hasPendingCopies() {
+		return pendingCopies > 0;
+	}
+
 	/** Makes sure the slot holds exactly one correctly sized buffer per requested stream. */
 	void prepare(Set<VisionStream> streams, int width, int height) {
 		if (this.width != width || this.height != height || !buffers.keySet().equals(streams)) {
@@ -97,5 +101,10 @@ final class ReadbackSlot implements AutoCloseable {
 	public void close() {
 		buffers.values().forEach(GpuBuffer::close);
 		buffers.clear();
+		width = 0;
+		height = 0;
+		pendingCopies = 0;
+		inFlight = false;
+		meta = null;
 	}
 }

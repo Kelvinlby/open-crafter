@@ -13,6 +13,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ConfigStoreTest {
@@ -129,5 +131,44 @@ class ConfigStoreTest {
 			Files.deleteIfExists(relative);
 			Files.deleteIfExists(Path.of(relative + ".tmp"));
 		}
+	}
+
+	@Test
+	void replaceDoesNotMutateCurrentWhenSaveFails() throws Exception {
+		Path file = dir.resolve("c.json");
+		ConfigStore store = ConfigStore.load(file);
+		OpenCrafterConfig before = store.get();
+		List<String> events = new ArrayList<>();
+		store.onReplace((old, edited) -> events.add("called"));
+
+		// A directory at the .tmp path forces Files.newBufferedWriter to fail with IOException.
+		Files.createDirectory(dir.resolve("c.json.tmp"));
+
+		OpenCrafterConfig draft = store.copy();
+		draft.handView.enabled = true;
+		assertThrows(IllegalStateException.class, () -> store.replace(draft));
+
+		assertSame(before, store.get());
+		assertFalse(store.get().handView.enabled);
+		assertTrue(events.isEmpty());
+	}
+
+	@Test
+	void throwingReplaceListenerDoesNotAbortSubsequentListeners() {
+		Path file = dir.resolve("c.json");
+		ConfigStore store = ConfigStore.load(file);
+		List<String> seen = new ArrayList<>();
+		store.onReplace((old, edited) -> seen.add("first:" + edited.handView.enabled));
+		store.onReplace((old, edited) -> {
+			throw new RuntimeException("boom");
+		});
+		store.onReplace((old, edited) -> seen.add("third:" + old.handView.enabled + "->" + edited.handView.enabled));
+
+		OpenCrafterConfig draft = store.copy();
+		draft.handView.enabled = true;
+		store.replace(draft);
+
+		assertTrue(store.get().handView.enabled);
+		assertEquals(List.of("first:true", "third:false->true"), seen);
 	}
 }

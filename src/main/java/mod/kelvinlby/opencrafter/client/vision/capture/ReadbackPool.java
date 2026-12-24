@@ -2,6 +2,7 @@ package mod.kelvinlby.opencrafter.client.vision.capture;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.commands.GpuFence;
+import com.mojang.renderpearl.api.device.GpuDevice;
 import mod.kelvinlby.opencrafter.client.vision.model.VisionStream;
 import org.jspecify.annotations.Nullable;
 
@@ -50,12 +51,41 @@ final class ReadbackPool implements AutoCloseable {
 		}
 	}
 
+	boolean hasInFlight() {
+		for (ReadbackSlot slot : slots) {
+			if (slot.hasPendingCopies()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/**
 	 * Blocks until the GPU finished every copy issued so far and runs their completion callbacks,
 	 * so all in-flight slots become ready. Only for lossless consumers: it stalls the frame.
 	 */
 	void awaitInFlight() {
-		try (GpuFence fence = RenderSystem.getDevice().createCommandEncoder().createFence()) {
+		awaitOn(RenderSystem.getDevice());
+	}
+
+	/**
+	 * Waits for any pending GPU copies if a GPU device is still alive, so buffers are never
+	 * destroyed while a copy command is in flight. Safe no-op if idle or after {@link RenderSystem}
+	 * teardown.
+	 */
+	void awaitInFlightIfAvailable() {
+		if (!hasInFlight()) {
+			return;
+		}
+		GpuDevice device = RenderSystem.tryGetDevice();
+		if (device == null) {
+			return;
+		}
+		awaitOn(device);
+	}
+
+	private static void awaitOn(GpuDevice device) {
+		try (GpuFence fence = device.createCommandEncoder().createFence()) {
 			fence.awaitCompletion(GpuFence.NO_TIMEOUT);
 		}
 		RenderSystem.executePendingTasks();

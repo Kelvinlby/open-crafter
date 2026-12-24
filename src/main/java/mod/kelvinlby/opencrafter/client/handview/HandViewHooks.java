@@ -30,7 +30,7 @@ import java.util.function.DoubleBinaryOperator;
  * {@link HandViewModule} is installed and while the global toggle is off.
  */
 public final class HandViewHooks {
-	private static @Nullable HandView view;
+	private static volatile @Nullable HandView view;
 	/** Partial tick of the hands being rendered; set before every hand pass (render thread). */
 	private static float partialTicks;
 	/** The hand pass's frame as it began. */
@@ -248,7 +248,8 @@ public final class HandViewHooks {
 
 	/** What the chunk mesher draws at a position (any thread): a placed block shows as it was before until its flight lands. */
 	public static BlockState meshedState(int x, int y, int z, BlockState state) {
-		return view == null ? state : view.flights.meshed(x, y, z, state);
+		HandView current = view;
+		return current == null ? state : current.flights.meshed(x, y, z, state);
 	}
 
 	/** Smooth right clicks keep a stack that only changed its count (a bite, a throw) raised instead of re-equipping it. */
@@ -289,7 +290,8 @@ public final class HandViewHooks {
 	}
 
 	private static @Nullable HandViewConfig active() {
-		return view == null ? null : view.active();
+		HandView current = view;
+		return current == null ? null : current.active();
 	}
 
 	/** The hand actions' time this frame, in ticks. */
