@@ -25,6 +25,20 @@ MSG_FRAME = 0x12
 MSG_EPISODE_END = 0x13
 MSG_JOB_ERROR = 0x14
 
+MAX_MESSAGE_BYTES = 512 * 1024 * 1024  # 512 MiB sanity cap against corrupt length prefixes
+_KNOWN_MSG_TYPES = frozenset(
+    {
+        MSG_START_JOB,
+        MSG_CANCEL_JOB,
+        MSG_SHUTDOWN,
+        MSG_READY,
+        MSG_EPISODE_START,
+        MSG_FRAME,
+        MSG_EPISODE_END,
+        MSG_JOB_ERROR,
+    }
+)
+
 
 class StreamProtocolError(RuntimeError):
     """Malformed or unexpected OCST stream message."""
@@ -83,6 +97,12 @@ class StreamConnection:
         if header is None:
             return None
         msg_type, length = struct.unpack(">BI", header)
+        if msg_type not in _KNOWN_MSG_TYPES:
+            raise StreamProtocolError(f"unknown OCST message type {msg_type:#x}")
+        if length > MAX_MESSAGE_BYTES:
+            raise StreamProtocolError(
+                f"OCST message length {length} exceeds maximum {MAX_MESSAGE_BYTES} bytes"
+            )
         payload = self._recv_exact(length) if length > 0 else b""
         return msg_type, payload
 
@@ -98,6 +118,10 @@ class StreamConnection:
     def close(self) -> None:
         if not self._closed:
             self._closed = True
+            try:
+                self._sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             try:
                 self._sock.close()
             except OSError:

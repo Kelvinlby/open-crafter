@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -27,7 +26,7 @@ from .config import (
     coerce_encode_config,
     coerce_paths,
 )
-from .runtime import JavaRuntime, LaunchSpec, resolve_launch_spec
+from .runtime import JavaRuntime, LaunchSpec, resolve_launch_spec, translation_cache_target
 
 _MICROS_PER_SECOND = 1_000_000
 
@@ -99,7 +98,7 @@ def translate_recordings(
     via_cfg = ViaConfig.from_mapping(via) if via is not None else ViaConfig()
     out_root = Path(output_dir).expanduser().resolve()
     out_root.mkdir(parents=True, exist_ok=True)
-    via_dir = Path(via_cfg.cache_dir).expanduser().resolve() if via_cfg.cache_dir is not None else (out_root / "via")
+    via_dir = out_root / "via"
 
     results: list[dict[str, Any]] = []
     for row in runtime.scan_inputs(coerce_paths(inputs)):
@@ -110,8 +109,7 @@ def translate_recordings(
         if not row.get("needsTranslation", False):
             results.append({"source": str(source), "playable": str(source), "translated": False})
             continue
-        digest = hashlib.sha256(str(source).encode("utf-8")).hexdigest()[:16]
-        target = out_root / f"{digest}.mcrec"
+        target = translation_cache_target(out_root, source)
         playable, translated = runtime.translate_recording_cached(source, target, via_dir, via=via_cfg)
         results.append({"source": str(source), "playable": str(playable), "translated": translated})
     return results
@@ -158,6 +156,16 @@ def resolve_clips(
 
     quality_cfg = _effective_quality_config(filter_config)
     label_cfg = _effective_label_config(filter_config)
+    wants_labels = (
+        filter_config is not None
+        and filter_config.labels_path is None
+        and (
+            filter_config.label
+            or filter_config.allowed_labels is not None
+            or filter_config.supported_only
+        )
+    )
+    can_filter = hasattr(runtime, "filter_recordings")
 
     for path in paths:
         resolved = path.expanduser().resolve()
@@ -174,7 +182,7 @@ def resolve_clips(
             cache = (
                 Path(filter_config.cache_dir).expanduser().resolve()
                 if filter_config.cache_dir
-                else (work_dir / "filter-cache")
+                else (work_dir / f"filter-cache-{uuid.uuid4().hex[:8]}")
             )
             manifest = runtime.filter_recordings(
                 resolved,
@@ -182,6 +190,23 @@ def resolve_clips(
                 cache_dir=cache,
                 workers=filter_config.workers,
                 config=quality_cfg,
+            )
+            clips.extend(load_clips_jsonl(manifest))
+            manifests_to_label.append(manifest)
+        elif wants_labels and can_filter:
+            assert filter_config is not None
+            # LabelMain requires valid [loaded, playableEnd] intervals from QualityMain;
+            # when quality=False (or on single files), run QualityMain with a permissive config.
+            prep_cfg = quality_cfg if filter_config.quality else _permissive_quality_config(filter_config)
+            staged_input = _stage_for_quality_main(resolved, work_dir)
+            out_dir = _fresh_filter_dir(None, work_dir, resolved.stem or resolved.name)
+            cache = work_dir / f"label-scan-cache-{uuid.uuid4().hex[:8]}"
+            manifest = runtime.filter_recordings(
+                staged_input,
+                out_dir,
+                cache_dir=cache,
+                workers=filter_config.workers,
+                config=prep_cfg,
             )
             clips.extend(load_clips_jsonl(manifest))
             manifests_to_label.append(manifest)
@@ -266,6 +291,43 @@ def _coerce_labelable_clip(clip: Clip) -> Clip:
         )
     end_micros = int(round(clip.duration_seconds * _MICROS_PER_SECOND))
     return replace(clip, start_micros=0, end_micros=end_micros)
+
+
+def _permissive_quality_config(filter_config: FilterConfig) -> QualityConfig:
+    via = filter_config.via
+    if via is None and filter_config.quality_config is not None:
+        via = filter_config.quality_config.via
+    return QualityConfig(
+        min_session_seconds=0,
+        min_clip_seconds=0,
+        strict_metadata=False,
+        check_idle=False,
+        check_discontinuity=False,
+        check_tick_rate=False,
+        check_spin=False,
+        check_action_flood=False,
+        check_periodic_speed=False,
+        check_loops=False,
+        check_regular_actions=False,
+        check_stationary_farming=False,
+        via=via if via is not None else ViaConfig(),
+    )
+
+
+def _stage_for_quality_main(resolved: Path, work_dir: Path) -> Path:
+    """Returns a path safe to pass as QualityMain --input (stages symlinks for .tar or session dirs)."""
+    if resolved.is_dir() and not (resolved / "session.json").is_file():
+        return resolved
+    if resolved.is_file() and resolved.suffix == ".mcrec":
+        return resolved
+    stage_dir = work_dir / f"stage-{uuid.uuid4().hex[:8]}"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    link = stage_dir / resolved.name
+    try:
+        link.symlink_to(resolved, target_is_directory=resolved.is_dir())
+        return stage_dir
+    except OSError:
+        return resolved
 
 
 def _effective_quality_config(filter_config: FilterConfig | None) -> QualityConfig | None:

@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import atexit
-import hashlib
 import json
 import logging
 import os
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Mapping
 
 import numpy as np
 
@@ -34,7 +35,14 @@ from .protocol import (
     bind_local_server,
     decode_frame_payload,
 )
-from .runtime import JavaRuntime, LaunchSpec, resolve_launch_spec
+from .runtime import (
+    JavaRuntime,
+    LaunchSpec,
+    needs_classpath_argfile,
+    resolve_launch_spec,
+    translation_cache_target,
+    write_classpath_argfile,
+)
 
 __all__ = [
     "RenderedEpisode",
@@ -100,15 +108,30 @@ class RenderedEpisode:
                 if self._max_frames is not None and self._yielded >= self._max_frames:
                     self.cancel()
                     break
-                msg = self._conn.read_message(timeout=self._frame_timeout)
+                try:
+                    msg = self._conn.read_message(timeout=self._frame_timeout)
+                except (TimeoutError, OSError, EOFError, StreamProtocolError) as err:
+                    self._worker._mark_dead()
+                    self._finished = True
+                    raise ReplayWorkerError(
+                        f"worker stream error during episode {self.episode_id!r}: {err}\n{self._worker.log_tail()}"
+                    ) from err
                 if msg is None:
                     self._worker._mark_dead()
+                    self._finished = True
                     raise ReplayWorkerError(
                         f"worker disconnected mid-episode {self.episode_id!r}\n{self._worker.log_tail()}"
                     )
                 msg_type, payload = msg
                 if msg_type == MSG_FRAME:
-                    index, capture_nanos, meta, streams = decode_frame_payload(payload)
+                    try:
+                        index, capture_nanos, meta, streams = decode_frame_payload(payload)
+                    except (ValueError, struct.error, KeyError, UnicodeDecodeError) as err:
+                        self._worker._mark_dead()
+                        self._finished = True
+                        raise ReplayWorkerError(
+                            f"corrupt frame payload during episode {self.episode_id!r}: {err}\n{self._worker.log_tail()}"
+                        ) from err
                     label = _lookup_frame_label(self.clip, meta)
                     self._yielded += 1
                     yield RenderedFrame(
@@ -134,7 +157,11 @@ class RenderedEpisode:
                         self._worker._mark_dead()
                     raise ReplayWorkerError(f"replay {self.episode_id!r} failed: {err.get('error', 'unknown error')}")
                 else:
-                    raise StreamProtocolError(f"unexpected message type {msg_type:#x} during episode")
+                    self._worker._mark_dead()
+                    self._finished = True
+                    raise ReplayWorkerError(
+                        f"unexpected message type {msg_type:#x} during episode {self.episode_id!r}\n{self._worker.log_tail()}"
+                    )
         finally:
             self.close()
 
@@ -156,14 +183,18 @@ class RenderedEpisode:
         try:
             self._conn.send_cancel_job()
             self._drain_until_end()
-        except (OSError, EOFError, StreamProtocolError):
+        except (TimeoutError, OSError, EOFError, StreamProtocolError):
             self._worker._mark_dead()
             self._finished = True
 
     def _drain_until_end(self) -> None:
         deadline = time.monotonic() + 60.0
         while not self._finished:
-            remaining = max(0.1, deadline - time.monotonic())
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._worker._mark_dead()
+                self._finished = True
+                return
             msg = self._conn.read_message(timeout=remaining)
             if msg is None:
                 self._worker._mark_dead()
@@ -189,6 +220,9 @@ class RenderedEpisode:
                 self._worker._set_ready(json.loads(payload.decode("utf-8")))
                 self._finished = True
                 return
+            self._worker._mark_dead()
+            self._finished = True
+            return
 
     def close(self) -> None:
         if self._closed:
@@ -281,6 +315,8 @@ class ReplayWorker:
         self._busy = False
         self._closed = False
         self._profile_prepared = False
+        self._proc_lock = threading.Lock()
+        self._translation_cache: dict[Path, tuple[Path, bool]] = {}
         atexit.register(self.close)
 
     @property
@@ -328,7 +364,11 @@ class ReplayWorker:
         try:
             return self._launch_once(self._display, device)
         except ReplayWorkerError:
-            if self._display == "offscreen" and _XVFB_TRIGGER in self.log_tail():
+            if (
+                self._display == "offscreen"
+                and _XVFB_TRIGGER in self.log_tail()
+                and shutil.which("xvfb-run") is not None
+            ):
                 self._display = "xvfb"
                 return self._launch_once(self._display, device)
             raise
@@ -337,8 +377,8 @@ class ReplayWorker:
         self,
         recording: str | Path | Clip,
         *,
-        config: ReplayConfig | dict[str, Any] | None = None,
-        preprocess: PreprocessConfig | dict[str, Any] | None = None,
+        config: ReplayConfig | Mapping[str, Any] | None = None,
+        preprocess: PreprocessConfig | Mapping[str, Any] | None = None,
         max_frames: int | None = None,
         owns_worker: bool = False,
     ) -> RenderedEpisode:
@@ -349,11 +389,7 @@ class ReplayWorker:
         assert self._conn is not None
 
         clip = self._coerce_clip(recording)
-        effective = (
-            self.config
-            if config is None and preprocess is None
-            else coerce_replay_config(config if config is not None else self.config, preprocess)
-        )
+        effective = _overlay_replay_config(self.config, config, preprocess)
         if effective.width != self.config.width or effective.height != self.config.height:
             raise ValueError(
                 f"per-job dimensions {effective.width}x{effective.height} must match worker window "
@@ -374,8 +410,14 @@ class ReplayWorker:
         self._busy = True
         self._ready = False
         try:
-            self._conn.send_start_job(job_payload)
-            msg = self._conn.read_message(timeout=self.frame_timeout)
+            try:
+                self._conn.send_start_job(job_payload)
+                msg = self._conn.read_message(timeout=self.frame_timeout)
+            except (TimeoutError, OSError, EOFError, StreamProtocolError) as err:
+                self._mark_dead()
+                raise ReplayWorkerError(
+                    f"worker stream error starting {clip.name!r}: {err}\n{self.log_tail()}"
+                ) from err
             if msg is None:
                 self._mark_dead()
                 raise ReplayWorkerError(f"worker exited before episode start for {clip.name!r}\n{self.log_tail()}")
@@ -399,7 +441,10 @@ class ReplayWorker:
                 else:
                     self._mark_dead()
                 raise ReplayWorkerError(f"replay {clip.name!r} failed: {err.get('error', 'unknown error')}")
-            raise StreamProtocolError(f"expected EPISODE_START, got {msg_type:#x}")
+            self._mark_dead()
+            raise ReplayWorkerError(
+                f"expected EPISODE_START for {clip.name!r}, got {msg_type:#x}\n{self.log_tail()}"
+            )
         except BaseException:
             self._busy = False
             if cleanup_path is not None:
@@ -467,25 +512,43 @@ class ReplayWorker:
             return True
         if clip.protocol_version is not None and self._native_protocol is not None:
             return clip.protocol_version != self._native_protocol
+        if clip.protocol_version is None and self.config.via.enabled:
+            return True
         return False
 
     def _ensure_native_recording(self, clip: Clip) -> tuple[Path, Path | None]:
         source = Path(clip.source)
         if not self._needs_translation(clip):
             return source, None
-        digest = hashlib.sha256(str(source).encode("utf-8")).hexdigest()[:16]
+        if not self.config.via.enabled:
+            raise ReplayWorkerError(
+                f"recording {clip.source!r} requires ViaVersion protocol translation "
+                "(set via=ViaConfig(enabled=True) to allow translation)"
+            )
+        resolved = source.expanduser().resolve()
+        cached = self._translation_cache.get(resolved)
+        if cached is not None:
+            cached_path, is_native = cached
+            if is_native or (cached_path.is_file() and cached_path.stat().st_size > 0):
+                return cached_path, None
+
         if self._translation_cache_dir is not None:
             self._translation_cache_dir.mkdir(parents=True, exist_ok=True)
-            target = self._translation_cache_dir / f"{digest}.mcrec"
+            target = translation_cache_target(self._translation_cache_dir, resolved)
             via_dir = self._translation_cache_dir / "via"
-            playable, _ = self.runtime.translate_recording_cached(source, target, via_dir, via=self.config.via)
+            playable, translated = self.runtime.translate_recording_cached(source, target, via_dir, via=self.config.via)
+            self._translation_cache[resolved] = (playable, not translated)
             return playable, None
 
-        target = self._work_dir / "native" / f"{digest}.mcrec"
+        target = translation_cache_target(self._work_dir / "native", resolved)
         via_dir = self._work_dir / "via"
         result = self.runtime.translate_recording(source, target, via_dir, via=self.config.via)
         playable = Path(result["playable"])
-        return playable, (target if result.get("translated") else None)
+        translated = bool(result.get("translated"))
+        if not translated:
+            self._translation_cache[resolved] = (playable, True)
+            return playable, None
+        return playable, target
 
     def _launch_once(self, display: str, device: dict[str, Any]) -> dict[str, Any]:
         sock_path = self._work_dir / "stream.sock"
@@ -541,6 +604,12 @@ class ReplayWorker:
             ready = json.loads(payload.decode("utf-8"))
             self._set_ready(ready)
             return ready
+        except ReplayWorkerError:
+            self._stop_process()
+            raise
+        except (TimeoutError, OSError, EOFError, StreamProtocolError) as err:
+            self._stop_process()
+            raise ReplayWorkerError(f"worker failed during startup: {err}\n{self.log_tail()}") from err
         except BaseException:
             self._stop_process()
             raise
@@ -584,7 +653,12 @@ class ReplayWorker:
         cmd.append(f"-Xmx{self._effective_jvm_max_heap()}")
         cmd.append(f"-Dopencrafter.encoder.stream={endpoint}")
         cmd.append(f"-Dopencrafter.encoder.streamConfig={config_path}")
-        cmd.extend(["-cp", spec.classpath_str, spec.main_class])
+        cp_str = spec.classpath_str
+        if needs_classpath_argfile(cp_str):
+            argfile = write_classpath_argfile(cp_str, self._work_dir / "worker-cp.argfile")
+            cmd.extend([f"@{argfile}", spec.main_class])
+        else:
+            cmd.extend(["-cp", cp_str, spec.main_class])
         cmd.extend(spec.args)
         cmd.extend(["--width", str(self.config.width), "--height", str(self.config.height)])
         return cmd
@@ -620,7 +694,7 @@ class ReplayWorker:
                 self._set_ready(json.loads(payload.decode("utf-8")))
             else:
                 self._mark_dead()
-        except (OSError, EOFError, StreamProtocolError):
+        except (TimeoutError, OSError, EOFError, StreamProtocolError):
             self._mark_dead()
 
     def _set_ready(self, info: dict[str, Any]) -> None:
@@ -638,17 +712,18 @@ class ReplayWorker:
         return self._process is None or self._process.poll() is None
 
     def _stop_process(self) -> None:
-        conn = self._conn
-        self._conn = None
-        self._ready = False
+        with self._proc_lock:
+            conn = self._conn
+            self._conn = None
+            self._ready = False
+            proc = self._process
+            self._process = None
         if conn is not None:
             try:
                 conn.send_shutdown()
             except OSError:
                 pass
             conn.close()
-        proc = self._process
-        self._process = None
         if proc is not None:
             try:
                 proc.wait(timeout=5.0)
@@ -658,6 +733,42 @@ class ReplayWorker:
                     proc.wait(timeout=5.0)
                 except subprocess.TimeoutExpired:
                     pass
+
+
+def _overlay_replay_config(
+    base: ReplayConfig,
+    config: ReplayConfig | Mapping[str, Any] | None,
+    preprocess: PreprocessConfig | Mapping[str, Any] | None,
+) -> ReplayConfig:
+    if config is None:
+        resolved = base
+    elif isinstance(config, ReplayConfig):
+        resolved = config
+    elif isinstance(config, Mapping):
+        merged = base.to_java_dict()
+        merged["gpu"] = base.gpu
+        merged["display"] = base.display
+        merged["renderThreads"] = base.render_threads
+        merged["jvmThreads"] = base.jvm_threads
+        merged["jvmMaxHeap"] = base.jvm_max_heap
+        for key, value in config.items():
+            if key == "preprocess" and isinstance(value, Mapping):
+                merged["preprocess"] = {**base.preprocess.to_java_dict(), **value}
+            elif key == "via" and isinstance(value, Mapping):
+                merged["via"] = {**base.via.to_java_dict(), **value}
+            else:
+                merged[key] = value
+        resolved = ReplayConfig.from_mapping(merged)
+    else:
+        resolved = coerce_replay_config(config)
+
+    if preprocess is not None:
+        if isinstance(preprocess, PreprocessConfig):
+            resolved = resolved.with_overrides(preprocess=preprocess)
+        else:
+            merged_prep = {**resolved.preprocess.to_java_dict(), **preprocess}
+            resolved = resolved.with_overrides(preprocess=PreprocessConfig.from_mapping(merged_prep))
+    return resolved
 
 
 def _kill_process_tree(proc: subprocess.Popen[Any]) -> None:

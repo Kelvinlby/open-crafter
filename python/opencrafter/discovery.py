@@ -16,7 +16,6 @@ overrides, highest priority first:
 """
 from __future__ import annotations
 
-import dataclasses
 import glob
 import json
 import logging
@@ -101,9 +100,13 @@ def discover() -> list[Game]:
     return sorted(unique, key=lambda game: game.started_ms, reverse=True)
 
 
-def resolve(endpoint: str | None = None, token: str | None = None) -> tuple[Endpoint, str | None]:
+def resolve(endpoint: str | Endpoint | Game | None = None, token: str | None = None) -> tuple[Endpoint, str | None]:
     """The endpoint and token to connect to: explicit, then environment, then discovery."""
     token = token or os.environ.get(ENV_TOKEN)
+    if isinstance(endpoint, Game):
+        return Endpoint.parse(endpoint.endpoint), token or endpoint.token
+    if isinstance(endpoint, Endpoint):
+        return endpoint, token
     explicit = endpoint or os.environ.get(ENV_ENDPOINT) or os.environ.get(ENV_SOCKET)
     if explicit:
         return Endpoint.parse(explicit), token
@@ -128,7 +131,7 @@ def _not_found_message(games: list[Game], selector: str | None) -> str:
         return f"no running game matches {ENV_INSTANCE}={selector!r}; running: {running}"
     searched = "\n  ".join(discovery_dirs())
     return ("no running open-crafter game found. Is Minecraft running with the mod? Searched:\n  "
-            f"{searched}\nIn game, /opencrafter transport status shows the endpoint; pass it as "
+            f"{searched}\nIn game, /opencrafter -> Connection tab shows the endpoint; pass it as "
             f"Client('<endpoint>') or set {ENV_ENDPOINT}.")
 
 
@@ -143,8 +146,41 @@ def _read_game(file: str) -> Game | None:
     try:
         with open(file, encoding="utf-8") as handle:
             data = json.load(handle)
-        fields = {field.name for field in dataclasses.fields(Game)} - {"file"}
-        return Game(file=file, **{name: data.get(name) for name in fields})
+        if not isinstance(data, dict):
+            return None
+        instance = data.get("instance")
+        endpoint = data.get("endpoint")
+        started_ms = data.get("started_ms")
+        game_dir = data.get("game_dir")
+        pid = data.get("pid")
+        if (
+            not isinstance(instance, str)
+            or not instance
+            or not isinstance(endpoint, str)
+            or not endpoint
+            or not isinstance(started_ms, int)
+            or isinstance(started_ms, bool)
+            or not isinstance(game_dir, str)
+            or not game_dir
+        ):
+            return None
+        if pid is None:
+            pid_val = 0
+        elif isinstance(pid, int) and not isinstance(pid, bool):
+            pid_val = pid
+        else:
+            return None
+        return Game(
+            instance=instance,
+            pid=pid_val,
+            endpoint=endpoint,
+            token=data.get("token"),
+            shm=data.get("shm"),
+            started_ms=started_ms,
+            game_dir=game_dir,
+            flatpak=data.get("flatpak"),
+            file=file,
+        )
     except (OSError, ValueError, TypeError):
         return None
 

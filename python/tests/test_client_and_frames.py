@@ -526,9 +526,15 @@ def test_discovery_live_vs_stale_and_resolve(tmp_path: Path, monkeypatch: pytest
         assert [g.instance for g in games] == ["live-1"]
         ep, tok = resolve()
         assert str(ep) == "tcp:127.0.0.1:25599" and tok == "tok-123"
+        ep_game, tok_game = resolve(games[0])
+        assert ep_game == ep and tok_game == "tok-123"
+        ep_obj, tok_obj = resolve(ep, "override-tok")
+        assert ep_obj == ep and tok_obj == "override-tok"
     finally:
         if locker.stdin is not None:
             locker.stdin.close()
+        if locker.stdout is not None:
+            locker.stdout.close()
         locker.wait(timeout=5.0)
 
 
@@ -554,3 +560,132 @@ def test_cli_dispatch_and_version(monkeypatch: pytest.MonkeyPatch, capsys: pytes
     assert captured["output"] == "/tmp/out"
     assert captured["config"].gpu == "cpu"
     assert captured["options"].workers == 3 and captured["options"].force is True
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Client sync poll(0.0), auth socket leak, discovery, FrameReader
+# ---------------------------------------------------------------------------
+
+
+def test_sync_client_poll_zero_drains_buffered_and_socket_messages(tmp_path: Path):
+    sock_path = tmp_path / "sync-poll.sock"
+    srv = _MockGameServer(tcp=False)
+    srv.bind_unix(sock_path)
+    srv.start()
+    try:
+        with Client(srv.endpoint, background=False, timeout=3.0) as client:
+            events: list[Any] = []
+            client.on("ping", lambda data: events.append(data))
+
+            # Queue an event + async reply, wait briefly so bytes reach the kernel buffer,
+            # then verify poll(0.0) drains them immediately instead of being a no-op.
+            fut = client.call_async("emit.event", name="ping", data={"n": 1})
+            deadline = time.monotonic() + 2.0
+            while not fut.done() and time.monotonic() < deadline:
+                client.poll(0.0)
+                if not fut.done():
+                    time.sleep(0.005)
+            assert fut.done() and fut.result() is True
+            assert events == [{"n": 1}]
+
+            # Also verify already-buffered bytes inside Inbox._buffer are drained by poll(0.0).
+            extra = frame_message({"event": "ping", "data": {"n": 2}}) + frame_message({"event": "ping", "data": {"n": 3}})
+            client._inbox._buffer[: len(extra)] = extra
+            client._inbox._start = 0
+            client._inbox._end = len(extra)
+            client.poll(0.0)
+            assert events == [{"n": 1}, {"n": 2}, {"n": 3}]
+
+            # Sending on a closed client raises ConnectionClosed directly and leaves _pending clean.
+            client.close()
+            with pytest.raises(ConnectionClosed):
+                client.call("echo", x=1)
+            assert client._pending == {}
+    finally:
+        srv.close()
+
+
+def test_client_authenticate_closes_socket_and_error_messages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    srv = _MockGameServer(tcp=True, expected_token="tok")
+    srv.start()
+    try:
+        # Missing token error references current Connection tab UI
+        with pytest.raises(ConnectionError, match="/opencrafter -> Connection tab -> Copy Token"):
+            Client(srv.endpoint, token=None, connect_timeout=1.0)
+    finally:
+        srv.close()
+
+    # If sendall raises OSError inside _authenticate(), the socket must be closed.
+    closed_flag = {"closed": False}
+
+    class _FailingSock:
+        def sendall(self, data: bytes) -> None:
+            raise OSError("broken pipe")
+
+        def close(self) -> None:
+            closed_flag["closed"] = True
+
+    c = Client.__new__(Client)
+    c._sock = _FailingSock()  # type: ignore[assignment]
+    with pytest.raises(OSError, match="broken pipe"):
+        c._authenticate("tok")
+    assert closed_flag["closed"] is True
+
+    # Discovery not-found message references current Connection tab UI
+    empty_dir = tmp_path / "empty-disc"
+    empty_dir.mkdir()
+    monkeypatch.setenv("OPENCRAFTER_DISCOVERY_DIR", str(empty_dir))
+    monkeypatch.delenv("OPENCRAFTER_ENDPOINT", raising=False)
+    monkeypatch.delenv("OPENCRAFTER_SOCKET", raising=False)
+    monkeypatch.delenv("OPENCRAFTER_INSTANCE", raising=False)
+    monkeypatch.setattr("opencrafter.discovery.discovery_dirs", lambda: [str(empty_dir)])
+    with pytest.raises(ConnectionError, match="/opencrafter -> Connection tab"):
+        resolve()
+
+
+def test_discovery_ignores_malformed_and_non_dict_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from opencrafter.discovery import _read_game
+
+    for name, content in (
+        ("list.json", "[]"),
+        ("num.json", "42"),
+        ("null_fields.json", json.dumps({"instance": None, "endpoint": "unix:/tmp/x", "started_ms": 1, "game_dir": "/tmp"})),
+        ("missing_started.json", json.dumps({"instance": "a", "endpoint": "unix:/tmp/x", "game_dir": "/tmp"})),
+        ("bool_started.json", json.dumps({"instance": "a", "endpoint": "unix:/tmp/x", "started_ms": True, "game_dir": "/tmp"})),
+        ("bad_pid.json", json.dumps({"instance": "a", "endpoint": "unix:/tmp/x", "started_ms": 1, "game_dir": "/tmp", "pid": "nope"})),
+    ):
+        p = tmp_path / name
+        p.write_text(content, encoding="utf-8")
+        assert _read_game(str(p)) is None
+
+    monkeypatch.setattr("opencrafter.discovery.discovery_dirs", lambda: [str(tmp_path)])
+    assert discover() == []
+
+
+def test_frame_reader_closed_writer_pid_and_torn_dtype(tmp_path: Path):
+    ring_path = tmp_path / "ring.bin"
+    rgb = np.zeros((2, 2, 3), dtype=np.uint8)
+    _write_synthetic_ring(ring_path, frames=[(1, 0, 0, {"rgb": rgb}, {})])
+
+    reader = FrameReader(str(ring_path))
+    assert reader.writer_pid == os.getpid()
+
+    # Torn/invalid dtype string in stream table must return None (trigger retry), not raise ValueError.
+    mapping = reader._map
+    assert mapping is not None
+    mapping.load_layout()
+    base = mapping.slot_base(1)
+    # Write an invalid dtype string "zzzz" into stream 0 entry directly on disk and remap.
+    raw = bytearray(ring_path.read_bytes())
+    entry = base + S_STREAM_TABLE
+    raw[entry + E_DTYPE : entry + E_DTYPE + 4] = b"zzzz"
+    ring_path.write_bytes(raw)
+    reader.close()
+
+    with pytest.raises(ValueError, match="FrameReader is closed"):
+        _ = reader.writer_pid
+
+    with FrameReader(str(ring_path)) as reader2:
+        assert reader2._map is not None
+        reader2._map.load_layout()
+        assert reader2._stream_table(reader2._map, base) is None

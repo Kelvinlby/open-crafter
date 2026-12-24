@@ -86,6 +86,7 @@ def run_worker_pool(
     effective_workers: int,
     prefetch_size: int | None,
     worker_iter_fn: Callable[[int, list[T], threading.Event], Iterator[Any]],
+    on_stop: Callable[[], None] | None = None,
 ) -> Iterator[Any]:
     """Shards ``items`` across ``effective_workers`` background threads and yields prefetched outputs."""
     num_workers = min(effective_workers, len(items))
@@ -115,7 +116,17 @@ def run_worker_pool(
                 except queue.Full:
                     continue
         finally:
-            out_queue.put(("done", wid))
+            while not stop_event.is_set():
+                try:
+                    out_queue.put(("done", wid), timeout=0.1)
+                    break
+                except queue.Full:
+                    continue
+            else:
+                try:
+                    out_queue.put_nowait(("done", wid))
+                except queue.Full:
+                    pass
 
     for wid in range(num_workers):
         shard_items = list(items[wid::num_workers])
@@ -141,6 +152,11 @@ def run_worker_pool(
                 remaining -= 1
     finally:
         stop_event.set()
+        if on_stop is not None:
+            try:
+                on_stop()
+            except Exception:  # noqa: BLE001
+                pass
         # Drain any items blocking worker put() calls so threads exit promptly.
         for thread in threads:
             while thread.is_alive():

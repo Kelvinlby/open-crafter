@@ -33,6 +33,7 @@ import random
 import shutil
 import struct
 import subprocess
+import threading
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -197,7 +198,7 @@ class Episode:
     @property
     def video(self) -> Path:
         rgb_cfg = self.info.get("config", {}).get("rgb") or {}
-        return self.path / rgb_cfg.get("file", "rgb.mkv")
+        return self.path / (rgb_cfg.get("file") or "rgb.mkv")
 
     @property
     def available_streams(self) -> tuple[str, ...]:
@@ -213,6 +214,9 @@ class Episode:
     def __len__(self) -> int:
         if "frames" in self.info and self.info["frames"] is not None:
             return int(self.info["frames"])
+        stats = self.info.get("stats")
+        if isinstance(stats, dict) and stats.get("frames") is not None:
+            return int(stats["frames"])
         for name in _OCS_STREAM_ORDER:
             ocs = self.path / f"{name}.ocs"
             if ocs.is_file():
@@ -381,8 +385,22 @@ class Episode:
         ]
         frame_bytes = width * height * 3
         completed_eof = False
+        stderr_chunks: list[bytes] = []
+
+        def _drain_stderr(pipe: Any) -> None:
+            try:
+                while True:
+                    chunk = pipe.read(8192)
+                    if not chunk:
+                        break
+                    stderr_chunks.append(chunk)
+            except OSError:
+                pass
+
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as ffmpeg:
             assert ffmpeg.stdout is not None and ffmpeg.stderr is not None
+            stderr_thread = threading.Thread(target=_drain_stderr, args=(ffmpeg.stderr,), daemon=True)
+            stderr_thread.start()
             try:
                 while True:
                     data = ffmpeg.stdout.read(frame_bytes)
@@ -391,14 +409,17 @@ class Episode:
                         break
                     yield np.frombuffer(data, dtype=np.uint8).reshape(height, width, 3)
             finally:
-                if not completed_eof:
-                    ffmpeg.kill()
-                stderr_bytes = ffmpeg.stderr.read()
+                if not completed_eof and ffmpeg.poll() is None:
+                    try:
+                        ffmpeg.kill()
+                    except OSError:
+                        pass
                 ffmpeg.stdout.close()
-                ffmpeg.stderr.close()
                 returncode = ffmpeg.wait()
+                stderr_thread.join(timeout=5.0)
+                ffmpeg.stderr.close()
             if completed_eof and returncode != 0:
-                detail = stderr_bytes.decode("utf-8", errors="replace").strip()
+                detail = b"".join(stderr_chunks).decode("utf-8", errors="replace").strip()
                 raise RuntimeError(f"ffmpeg failed decoding {self.video} (exit {returncode}): {detail}")
 
 
@@ -548,8 +569,28 @@ class EncodedDataset:
             self,
             batch_size=batch_size,
             drop_last=drop_last,
-            channels_first=False,
+            channels_first=self.channels_first,
             include_meta=self.include_meta,
+        )
+
+    def _with_include_meta(self, include_meta: bool) -> EncodedDataset:
+        if include_meta == self.include_meta:
+            return self
+        return EncodedDataset(
+            self.roots,
+            streams=self.streams,
+            window_size=self.window_size,
+            window_stride=self.window_stride,
+            max_frames_per_episode=self.max_frames_per_episode,
+            channels_first=self.channels_first,
+            as_dict=self.as_dict,
+            include_meta=include_meta,
+            transform=self.transform,
+            shuffle=self.shuffle,
+            seed=self.seed,
+            epoch=self.epoch,
+            on_error=self.on_error,
+            _resolved_episodes=self._resolved_episodes,
         )
 
     def to_torch(
@@ -562,10 +603,12 @@ class EncodedDataset:
     ) -> Any:
         from .replay.adapters import to_torch_dataset
 
+        effective_meta = self.include_meta if include_meta is None else include_meta
+        src = self._with_include_meta(True) if effective_meta and not self.include_meta else self
         return to_torch_dataset(
-            self,
+            src,
             channels_first=self.channels_first if channels_first is None else channels_first,
-            include_meta=self.include_meta if include_meta is None else include_meta,
+            include_meta=effective_meta,
             rank=rank,
             world_size=world_size,
         )
@@ -578,8 +621,9 @@ class EncodedDataset:
     ) -> Any:
         from .replay.adapters import to_tf_dataset
 
+        src = self._with_include_meta(True) if include_meta and not self.include_meta else self
         return to_tf_dataset(
-            self,
+            src,
             channels_first=self.channels_first if channels_first is None else channels_first,
             include_meta=include_meta,
         )
@@ -592,10 +636,12 @@ class EncodedDataset:
     ) -> Any:
         from .replay.adapters import to_hf_dataset
 
+        effective_meta = self.include_meta if include_meta is None else include_meta
+        src = self._with_include_meta(True) if effective_meta and not self.include_meta else self
         return to_hf_dataset(
-            self,
+            src,
             channels_first=self.channels_first if channels_first is None else channels_first,
-            include_meta=self.include_meta if include_meta is None else include_meta,
+            include_meta=effective_meta,
         )
 
     # ---- internals -------------------------------------------------------------------------------

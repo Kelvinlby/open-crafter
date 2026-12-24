@@ -238,6 +238,8 @@ def attach_labels(clips: Sequence[Clip], labels_by_key: dict[tuple[str, str, int
 
 def _slice_by_labels(clip: Clip, allowed_labels: tuple[str, ...] | None, supported_only: bool) -> list[Clip]:
     if clip.labels is None:
+        if allowed_labels is not None or supported_only:
+            return []
         return [clip]
     allowed = set(allowed_labels) if allowed_labels is not None else None
     merged: list[tuple[int, int]] = []
@@ -268,7 +270,7 @@ def apply_clip_filters(clips: Sequence[Clip], filt: FilterConfig | None) -> list
                 continue
             if filt.max_duration_seconds is not None and dur is not None and dur > filt.max_duration_seconds:
                 if filt.split_long_clips and piece.has_interval:
-                    chunk_us = int(round(filt.max_duration_seconds * _MICROS_PER_SECOND))
+                    chunk_us = max(1, int(round(filt.max_duration_seconds * _MICROS_PER_SECOND)))
                     cur = piece.start_micros
                     assert cur is not None and piece.end_micros is not None
                     while cur < piece.end_micros:

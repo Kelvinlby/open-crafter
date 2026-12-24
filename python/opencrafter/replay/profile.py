@@ -41,6 +41,7 @@ PROFILE_SKIPPED = frozenset(
         ".mixin.out",
         "replay_recordings",
         "schematics",
+        "backups",
         "webcache",
         "webcache2",
         "telemetry",
@@ -49,6 +50,29 @@ PROFILE_SKIPPED = frozenset(
 
 # Read-only asset directories symlinked instead of copied.
 PROFILE_LINKED = frozenset({"mods", "shaderpacks", "resourcepacks", "resources"})
+
+
+def _remove_path(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink(missing_ok=True)
+    elif path.exists():
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _ignore_dangling_symlinks(directory: str, names: list[str]) -> list[str]:
+    base = Path(directory)
+    return [name for name in names if (base / name).is_symlink() and not (base / name).exists()]
+
+
+def _symlink_or_copy(resolved: Path, dst: Path, *, link_target: str | Path | None = None) -> None:
+    target_str = str(resolved if link_target is None else link_target)
+    try:
+        dst.symlink_to(target_str, target_is_directory=resolved.is_dir())
+    except OSError:
+        if resolved.is_dir():
+            shutil.copytree(resolved, dst, symlinks=True, ignore=_ignore_dangling_symlinks)
+        elif resolved.is_file():
+            shutil.copy2(resolved, dst)
 
 
 def prepare_worker_profile(
@@ -65,31 +89,45 @@ def prepare_worker_profile(
     asset directories (``mods``, ``shaderpacks``, ``resourcepacks``, ``resources``), and patches
     ``options.txt`` for headless rendering.
     """
-    profile = Path(profile)
-    target = Path(target)
-    if target.exists() or target.is_symlink():
-        shutil.rmtree(target, ignore_errors=True)
+    profile = Path(profile).expanduser()
+    target = Path(target).expanduser()
+    _remove_path(target)
     tmp = target.with_name(target.name + ".tmp")
-    if tmp.exists() or tmp.is_symlink():
-        shutil.rmtree(tmp, ignore_errors=True)
+    _remove_path(tmp)
     tmp.mkdir(parents=True, exist_ok=True)
     try:
         if profile.is_dir():
+            profile_resolved = profile.resolve()
             for entry in profile.iterdir():
                 name = entry.name
                 if name in PROFILE_SKIPPED:
                     continue
                 dst = tmp / name
+                if entry.is_symlink():
+                    if not entry.exists():
+                        continue
+                    resolved = entry.resolve()
+                    if name in PROFILE_LINKED:
+                        _symlink_or_copy(resolved, dst)
+                        continue
+                    raw_link = os.readlink(entry)
+                    raw_path = Path(raw_link)
+                    if not raw_path.is_absolute():
+                        try:
+                            resolved.relative_to(profile_resolved)
+                            _symlink_or_copy(resolved, dst, link_target=raw_link)
+                        except ValueError:
+                            _symlink_or_copy(resolved, dst)
+                    else:
+                        _symlink_or_copy(resolved, dst, link_target=raw_link)
+                    continue
                 if name in PROFILE_LINKED:
                     resolved = entry.resolve()
                     if resolved.exists():
-                        dst.symlink_to(resolved)
+                        _symlink_or_copy(resolved, dst)
                     continue
-                if entry.is_symlink():
-                    link_target = os.readlink(entry)
-                    dst.symlink_to(link_target)
-                elif entry.is_dir():
-                    shutil.copytree(entry, dst, symlinks=True, ignore_dangling_symlinks=True)
+                if entry.is_dir():
+                    shutil.copytree(entry, dst, symlinks=True, ignore=_ignore_dangling_symlinks)
                 elif entry.is_file():
                     shutil.copy2(entry, dst)
         _patch_options_txt(
@@ -100,7 +138,7 @@ def prepare_worker_profile(
         )
         tmp.rename(target)
     except BaseException:
-        shutil.rmtree(tmp, ignore_errors=True)
+        _remove_path(tmp)
         raise
     return target
 

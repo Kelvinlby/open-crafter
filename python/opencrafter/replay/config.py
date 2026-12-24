@@ -48,6 +48,7 @@ def _normalize_gpu(gpu: str | int | None) -> str | None:
 def _validate_capture_common(
     *,
     fps: float,
+    tick_phase: float,
     width: int,
     height: int,
     backend: str,
@@ -61,6 +62,8 @@ def _validate_capture_common(
         raise ValueError(f"invalid dimensions {width}x{height}")
     if fps <= 0 or not math.isfinite(fps):
         raise ValueError(f"invalid fps {fps}")
+    if not math.isfinite(tick_phase):
+        raise ValueError(f"invalid tick_phase {tick_phase}")
     if start_seconds < 0 or max_seconds < 0 or not math.isfinite(start_seconds) or not math.isfinite(max_seconds):
         raise ValueError("start_seconds and max_seconds must be finite and non-negative")
     if not streams or len(set(streams)) != len(streams):
@@ -139,8 +142,8 @@ class PreprocessConfig:
             raise ValueError("max_idle_dig_ticks must be >= 0")
         if self.inventory_close_grace_ticks < 0:
             raise ValueError("inventory_close_grace_ticks must be >= 0")
-        if self.rotation_lookahead_ticks < 0:
-            raise ValueError("rotation_lookahead_ticks must be >= 0")
+        if self.rotation_lookahead_ticks < 1:
+            raise ValueError("rotation_lookahead_ticks must be >= 1")
         if self.teleport_snap_distance <= 0 or not math.isfinite(self.teleport_snap_distance):
             raise ValueError("teleport_snap_distance must be positive and finite")
         if self.min_world_y >= self.max_world_y:
@@ -229,12 +232,36 @@ class QualityConfig:
     def __post_init__(self) -> None:
         if not isinstance(self.via, ViaConfig):
             object.__setattr__(self, "via", ViaConfig.from_mapping(self.via))
-        if self.min_session_seconds < 0 or self.idle_cut_seconds < 1 or self.min_clip_seconds < 1:
-            raise ValueError("session/idle/clip second thresholds must be positive")
+        if self.min_session_seconds < 0:
+            raise ValueError("min_session_seconds must be >= 0")
+        if self.idle_cut_seconds < 1:
+            raise ValueError("idle_cut_seconds must be >= 1")
+        if self.min_clip_seconds < 0:
+            raise ValueError("min_clip_seconds must be >= 0")
         if self.window_seconds < 1 or self.window_step_seconds < 1 or self.route_window_seconds < 1:
             raise ValueError("window second parameters must be >= 1")
+        if not math.isfinite(self.quiet_path_blocks) or self.quiet_path_blocks < 0.0:
+            raise ValueError("quiet_path_blocks must be finite and >= 0")
+        if not math.isfinite(self.quiet_turn_degrees) or self.quiet_turn_degrees < 0.0:
+            raise ValueError("quiet_turn_degrees must be finite and >= 0")
+        if not math.isfinite(self.max_path_per_second) or self.max_path_per_second <= 0.0:
+            raise ValueError("max_path_per_second must be finite and > 0")
+        if self.max_server_corrections_per_second < 1:
+            raise ValueError("max_server_corrections_per_second must be >= 1")
         if self.min_ticks_per_window < 0 or self.max_ticks_per_window < self.min_ticks_per_window:
             raise ValueError("invalid tick window bounds")
+        if not math.isfinite(self.extreme_turn_deg_per_second) or self.extreme_turn_deg_per_second <= 0.0:
+            raise ValueError("extreme_turn_deg_per_second must be finite and > 0")
+        if not math.isfinite(self.constant_turn_min_deg_per_tick) or self.constant_turn_min_deg_per_tick <= 0.0:
+            raise ValueError("constant_turn_min_deg_per_tick must be finite and > 0")
+        if self.action_flood_per_second < 1:
+            raise ValueError("action_flood_per_second must be >= 1")
+        if not math.isfinite(self.periodic_speed_autocorr) or not (0.0 < self.periodic_speed_autocorr <= 1.0):
+            raise ValueError("periodic_speed_autocorr must be finite and in (0, 1]")
+        if not math.isfinite(self.loop_tolerance_blocks) or self.loop_tolerance_blocks < 0.0:
+            raise ValueError("loop_tolerance_blocks must be finite and >= 0")
+        if not math.isfinite(self.loop_match_ratio) or not (0.0 < self.loop_match_ratio <= 1.0):
+            raise ValueError("loop_match_ratio must be finite and in (0, 1]")
 
     def to_java_dict(self) -> dict[str, Any]:
         return {
@@ -345,10 +372,19 @@ class LabelConfig:
             object.__setattr__(self, "via", ViaConfig.from_mapping(self.via))
         if self.window_radius_seconds < 0 or self.context_radius_seconds < 0:
             raise ValueError("window_radius_seconds and context_radius_seconds must be >= 0")
+        for field_name, value in (
+            ("movement_step_blocks", self.movement_step_blocks),
+            ("travel_net_blocks", self.travel_net_blocks),
+            ("travel_path_blocks", self.travel_path_blocks),
+            ("dig_max_net_blocks", self.dig_max_net_blocks),
+            ("slight_motion_blocks", self.slight_motion_blocks),
+        ):
+            if not math.isfinite(value) or value < 0.0:
+                raise ValueError(f"{field_name} must be finite and >= 0")
         if self.placement_confirm_micros < 0:
             raise ValueError("placement_confirm_micros must be >= 0")
-        if self.min_world_y >= self.max_world_y:
-            raise ValueError(f"min_world_y ({self.min_world_y}) must be < max_world_y ({self.max_world_y})")
+        if self.min_world_y > self.max_world_y:
+            raise ValueError(f"min_world_y ({self.min_world_y}) must be <= max_world_y ({self.max_world_y})")
 
     def to_java_dict(self) -> dict[str, Any]:
         return {
@@ -435,12 +471,15 @@ class RgbCodecConfig:
         if isinstance(data, cls):
             return data
         extra = _pick(data, "extra_args", "extraArgs", ())
+        if extra is None:
+            extra = ()
+        file_name = _pick(data, "file", "file", "rgb.mkv")
         return cls(
             encoder=str(_pick(data, "encoder", "encoder", "auto")),
             quality=int(_pick(data, "quality", "quality", 8)),
             preset=str(_pick(data, "preset", "preset", "")),
             pixel_format=str(_pick(data, "pixel_format", "pixelFormat", "yuv444p10le")),
-            file=str(_pick(data, "file", "file", "rgb.mkv")),
+            file=str("rgb.mkv" if file_name is None else file_name),
             extra_args=tuple(str(x) for x in extra),
         )
 
@@ -559,6 +598,7 @@ class ReplayConfig:
     def validate(self) -> None:
         _validate_capture_common(
             fps=self.fps,
+            tick_phase=self.tick_phase,
             width=self.width,
             height=self.height,
             backend=self.backend,
@@ -607,7 +647,9 @@ class ReplayConfig:
         if isinstance(data, cls):
             return data
         streams = _pick(data, "streams", "streams", ("rgb",))
-        if isinstance(streams, str):
+        if streams is None:
+            streams = ("rgb",)
+        elif isinstance(streams, str):
             streams = (streams,)
         return cls(
             fps=float(_pick(data, "fps", "fps", 20.0)),
@@ -689,6 +731,7 @@ class EncodeConfig:
     def validate(self) -> None:
         _validate_capture_common(
             fps=self.fps,
+            tick_phase=self.tick_phase,
             width=self.width,
             height=self.height,
             backend=self.backend,
@@ -733,7 +776,9 @@ class EncodeConfig:
         if isinstance(data, cls):
             return data
         streams = _pick(data, "streams", "streams", ("rgb",))
-        if isinstance(streams, str):
+        if streams is None:
+            streams = ("rgb",)
+        elif isinstance(streams, str):
             streams = (streams,)
         return cls(
             fps=float(_pick(data, "fps", "fps", 20.0)),

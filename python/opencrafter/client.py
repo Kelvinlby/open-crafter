@@ -39,7 +39,7 @@ from ._transport import (
     frame_message,
     normalize_calls,
 )
-from .discovery import resolve
+from .discovery import Endpoint, Game, resolve
 
 if TYPE_CHECKING:
     from .frames import FrameReader
@@ -81,14 +81,14 @@ class Client:
 
     def __init__(
         self,
-        endpoint: str | None = None,
+        endpoint: str | Endpoint | Game | None = None,
         *,
         token: str | None = None,
         background: bool = True,
         timeout: float | None = 10.0,
         connect_timeout: float = 5.0,
     ):
-        """``endpoint``: ``unix:<path>``, ``tcp:<host>:<port>`` or a socket path; None = discover.
+        """``endpoint``: ``unix:<path>``, ``tcp:<host>:<port>``, a socket path, ``Endpoint``, or ``Game``; None = discover.
 
         ``token`` is only used for TCP (default: ``OPENCRAFTER_TOKEN`` or the discovery file).
         """
@@ -279,9 +279,13 @@ class Client:
             self._sock.close()
             raise ConnectionError(
                 "a TCP endpoint needs a token: pass token=... or set OPENCRAFTER_TOKEN "
-                "(in game: /opencrafter transport token copy)"
+                "(in game: /opencrafter -> Connection tab -> Copy Token)"
             )
-        self._sock.sendall(frame_message({"op": "auth", "args": {"token": token}}))
+        try:
+            self._sock.sendall(frame_message({"op": "auth", "args": {"token": token}}))
+        except OSError:
+            self._sock.close()
+            raise
 
     def _start_reading(self, connect_timeout: float) -> None:
         if self._background:
@@ -297,9 +301,12 @@ class Client:
             _log.warning("game speaks protocol %s, client %s", self.hello.get("protocol"), PROTOCOL_VERSION)
 
     def _register(self, resolve_cb: Callable[[dict[str, Any]], None]) -> int:
-        request_id = next(self._ids)
-        self._pending[request_id] = resolve_cb
-        return request_id
+        with self._state_lock:
+            if self._closed:
+                raise ConnectionClosed("connection is closed")
+            request_id = next(self._ids)
+            self._pending[request_id] = resolve_cb
+            return request_id
 
     def _send(self, message: dict[str, Any], request_id: int | None = None) -> None:
         data = frame_message(message)
@@ -308,9 +315,15 @@ class Client:
                 if self._closed:
                     raise ConnectionClosed("connection is closed")
                 self._sock.sendall(data)
+        except ConnectionClosed:
+            if request_id is not None:
+                with self._state_lock:
+                    self._pending.pop(request_id, None)
+            raise
         except OSError as error:
             if request_id is not None:
-                self._pending.pop(request_id, None)
+                with self._state_lock:
+                    self._pending.pop(request_id, None)
             self._shutdown(error)
             raise ConnectionClosed(str(error)) from error
 
@@ -320,7 +333,8 @@ class Client:
         else:
             done = self._pump_until(lambda: waiter.message is not None, timeout)
         if not done:
-            self._pending.pop(request_id, None)
+            with self._state_lock:
+                self._pending.pop(request_id, None)
             raise TimeoutError(f"{op} timed out after {timeout}s")
 
     @staticmethod
@@ -346,8 +360,21 @@ class Client:
 
     def _pump_until(self, predicate: Callable[[], bool], timeout: float | None) -> bool:
         """Sync mode: reads and dispatches inline until ``predicate`` holds or time runs out."""
+        if timeout is not None and timeout <= 0:
+            while not predicate() and not self._closed:
+                if not self._read_lock.acquire(blocking=False):
+                    return predicate()
+                try:
+                    if predicate():
+                        return True
+                    got = self._read_one(0.0)
+                finally:
+                    self._read_lock.release()
+                if not got:
+                    break
+            return predicate()
         deadline = None if timeout is None else time.monotonic() + timeout
-        while not predicate():
+        while not predicate() and not self._closed:
             remaining = None if deadline is None else deadline - time.monotonic()
             if remaining is not None and remaining <= 0:
                 return False
@@ -358,23 +385,24 @@ class Client:
                     self._read_one(remaining)
             finally:
                 self._read_lock.release()
-        return True
+        return predicate()
 
-    def _read_one(self, timeout: float | None) -> None:
+    def _read_one(self, timeout: float | None) -> bool:
         if self._closed:
-            return
+            return False
         self._sock.settimeout(timeout)
         try:
             message = self._inbox.read()
         except (socket.timeout, BlockingIOError):
-            return
+            return False
         except Exception as error:  # noqa: BLE001
             self._shutdown(error)
-            return
+            return False
         finally:
             if not self._closed:
                 self._sock.settimeout(None)
         self._dispatch(message)
+        return True
 
     def _dispatch(self, message: Any) -> None:
         if not isinstance(message, dict):
@@ -383,7 +411,8 @@ class Client:
         if event is not None:
             self._on_event(event, message.get("data"))
             return
-        resolve_cb = self._pending.pop(message.get("id"), None)
+        with self._state_lock:
+            resolve_cb = self._pending.pop(message.get("id"), None)
         if resolve_cb is not None:
             resolve_cb(message)
 
@@ -432,6 +461,8 @@ class Client:
             self._frame_cond.notify_all()
 
     def _fail_pending(self) -> None:
-        while self._pending:
-            _, resolve_cb = self._pending.popitem()
+        with self._state_lock:
+            callbacks = list(self._pending.values())
+            self._pending.clear()
+        for resolve_cb in callbacks:
             resolve_cb(_CLOSED)

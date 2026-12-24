@@ -200,7 +200,7 @@ class PacketDataset:
             return
         rng = random.Random(self.seed + self.epoch * 1_000_003)
         pool_workers = max(1, self.total_workers or 1)
-        worker = self._make_worker(0, pool_workers=pool_workers)
+        worker, temp_dir = self._make_worker(0, pool_workers=pool_workers)
         try:
             for clip in clips:
                 cropped = self._maybe_crop(clip, rng)
@@ -215,6 +215,8 @@ class PacketDataset:
                     yield episode
         finally:
             worker.close()
+            if temp_dir is not None:
+                shutil.rmtree(temp_dir, ignore_errors=True)
 
     def __iter__(self) -> Iterator[Any]:
         clips = self._ordered_clips()
@@ -226,6 +228,18 @@ class PacketDataset:
         if effective_workers == 1:
             yield from self._iter_single_worker(clips, worker_id=0, runtime=runtime, pool_workers=pool_workers)
         else:
+            active_lock = threading.Lock()
+            active_workers: set[ReplayWorker] = set()
+
+            def _stop_active_workers() -> None:
+                with active_lock:
+                    workers_snapshot = list(active_workers)
+                for w in workers_snapshot:
+                    try:
+                        w.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+
             yield from run_worker_pool(
                 clips,
                 effective_workers=effective_workers,
@@ -236,17 +250,52 @@ class PacketDataset:
                     runtime=runtime,
                     pool_workers=pool_workers,
                     stop_event=stop_event,
+                    active_workers=active_workers,
+                    active_lock=active_lock,
                 ),
+                on_stop=_stop_active_workers,
             )
+
+    def _with_include_meta(self, include_meta: bool) -> PacketDataset:
+        if include_meta == self.include_meta:
+            return self
+        return PacketDataset(
+            self.packets,
+            self.profile,
+            config=self.config,
+            filter=self.filter,
+            window_size=self.window_size,
+            window_stride=self.window_stride,
+            max_frames_per_clip=self.max_frames_per_clip,
+            random_crop=self.random_crop,
+            channels_first=self.channels_first,
+            as_dict=self.as_dict,
+            include_meta=include_meta,
+            transform=self.transform,
+            shuffle=self.shuffle,
+            seed=self.seed,
+            epoch=self.epoch,
+            workers=self.workers,
+            total_workers=self.total_workers,
+            prefetch_size=self.prefetch_size,
+            on_error=self.on_error,
+            launch_spec=self.launch_spec,
+            project_dir=self.project_dir,
+            work_dir=self.work_dir,
+            translation_cache_dir=self.translation_cache_dir,
+            startup_timeout=self.startup_timeout,
+            frame_timeout=self.frame_timeout,
+            _resolved_clips=self._resolved_clips,
+            _worker_factory=self._worker_factory,
+        )
 
     def iter_batches(self, batch_size: int, *, drop_last: bool = False) -> Iterator[dict[str, Any]]:
         """Yields collated NumPy batches ``(B, ...)`` suitable for JAX, Flax or custom loops."""
-        # self.__iter__() already applies self.channels_first; avoid transposing twice.
         return _iter_batches(
             self,
             batch_size=batch_size,
             drop_last=drop_last,
-            channels_first=False,
+            channels_first=self.channels_first,
             include_meta=self.include_meta,
         )
 
@@ -259,10 +308,12 @@ class PacketDataset:
         world_size: int | None = None,
     ) -> Any:
         """Wraps this dataset as a picklable ``torch.utils.data.IterableDataset``."""
+        effective_meta = self.include_meta if include_meta is None else include_meta
+        src = self._with_include_meta(True) if effective_meta and not self.include_meta else self
         return _to_torch_dataset(
-            self,
+            src,
             channels_first=self.channels_first if channels_first is None else channels_first,
-            include_meta=self.include_meta if include_meta is None else include_meta,
+            include_meta=effective_meta,
             rank=rank,
             world_size=world_size,
         )
@@ -274,8 +325,9 @@ class PacketDataset:
         include_meta: bool = False,
     ) -> Any:
         """Wraps this dataset as a ``tf.data.Dataset`` with typed ``TensorSpec`` signatures."""
+        src = self._with_include_meta(True) if include_meta and not self.include_meta else self
         return _to_tf_dataset(
-            self,
+            src,
             channels_first=self.channels_first if channels_first is None else channels_first,
             include_meta=include_meta,
         )
@@ -287,10 +339,12 @@ class PacketDataset:
         include_meta: bool | None = None,
     ) -> Any:
         """Wraps this dataset as a HuggingFace ``datasets.IterableDataset``."""
+        effective_meta = self.include_meta if include_meta is None else include_meta
+        src = self._with_include_meta(True) if effective_meta and not self.include_meta else self
         return _to_hf_dataset(
-            self,
+            src,
             channels_first=self.channels_first if channels_first is None else channels_first,
-            include_meta=self.include_meta if include_meta is None else include_meta,
+            include_meta=effective_meta,
         )
 
     # ---- internals -------------------------------------------------------------------------------
@@ -345,21 +399,31 @@ class PacketDataset:
         *,
         runtime: JavaRuntime | None = None,
         pool_workers: int = 1,
-    ) -> ReplayWorker:
-        slot_dir = None if self.work_dir is None else self.work_dir / f"worker-{worker_id}"
+    ) -> tuple[ReplayWorker, Path | None]:
         if self._worker_factory is not None:
-            return self._worker_factory(worker_id, slot_dir or Path(tempfile.mkdtemp(prefix=f"opencrafter-w{worker_id}-")))
-        return ReplayWorker(
-            self.profile,
-            self.config,
-            launch_spec=self.launch_spec,
-            project_dir=self.project_dir,
-            work_dir=slot_dir,
-            translation_cache_dir=self.translation_cache_dir,
-            startup_timeout=self.startup_timeout,
-            frame_timeout=self.frame_timeout,
-            pool_workers=pool_workers,
-            _runtime=runtime,
+            if self.work_dir is None:
+                temp_dir = Path(tempfile.mkdtemp(prefix=f"opencrafter-w{worker_id}-"))
+                try:
+                    return self._worker_factory(worker_id, temp_dir), temp_dir
+                except BaseException:
+                    shutil.rmtree(temp_dir, ignore_errors=True)
+                    raise
+            return self._worker_factory(worker_id, self.work_dir / f"worker-{worker_id}"), None
+        slot_dir = None if self.work_dir is None else self.work_dir / f"worker-{worker_id}"
+        return (
+            ReplayWorker(
+                self.profile,
+                self.config,
+                launch_spec=self.launch_spec,
+                project_dir=self.project_dir,
+                work_dir=slot_dir,
+                translation_cache_dir=self.translation_cache_dir,
+                startup_timeout=self.startup_timeout,
+                frame_timeout=self.frame_timeout,
+                pool_workers=pool_workers,
+                _runtime=runtime,
+            ),
+            None,
         )
 
     def _iter_single_worker(
@@ -370,10 +434,15 @@ class PacketDataset:
         runtime: JavaRuntime | None = None,
         pool_workers: int = 1,
         stop_event: threading.Event | None = None,
+        active_workers: set[ReplayWorker] | None = None,
+        active_lock: threading.Lock | None = None,
     ) -> Iterator[Any]:
         rng = random.Random(self.seed + self.epoch * 1_000_003 + worker_id * 97)
         frame_filter = self.filter.frame_filter if self.filter is not None else None
-        worker = self._make_worker(worker_id, runtime=runtime, pool_workers=pool_workers)
+        worker, temp_dir = self._make_worker(worker_id, runtime=runtime, pool_workers=pool_workers)
+        if active_workers is not None and active_lock is not None:
+            with active_lock:
+                active_workers.add(worker)
         try:
             for clip in clips:
                 if stop_event is not None and stop_event.is_set():
@@ -382,6 +451,8 @@ class PacketDataset:
                 try:
                     episode = worker.replay(cropped, max_frames=self.max_frames_per_clip)
                 except ReplayWorkerError as err:
+                    if stop_event is not None and stop_event.is_set():
+                        return
                     if self.on_error == "raise":
                         raise
                     _LOGGER.warning("Skipping clip %s: %s", cropped.name, err)
@@ -391,11 +462,18 @@ class PacketDataset:
                     try:
                         yield from self._consume_episode(episode, frame_filter, stop_event)
                     except ReplayWorkerError as err:
+                        if stop_event is not None and stop_event.is_set():
+                            return
                         if self.on_error == "raise":
                             raise
                         _LOGGER.warning("Aborted clip %s: %s", cropped.name, err)
         finally:
+            if active_workers is not None and active_lock is not None:
+                with active_lock:
+                    active_workers.discard(worker)
             worker.close()
+            if temp_dir is not None:
+                shutil.rmtree(temp_dir, ignore_errors=True)
 
     def _consume_episode(
         self,

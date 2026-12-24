@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import errno
+import hashlib
 import json
 import os
 import subprocess
@@ -14,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
+from .clips import base_recording_name
 from .config import EncodeConfig, EncodeOptions, LabelConfig, QualityConfig, ViaConfig
 
 _PREP_MAIN = "mod.kelvinlby.opencrafter.encoder.pipeline.StreamPrepMain"
@@ -21,6 +24,7 @@ _ENCODE_MAIN = "mod.kelvinlby.opencrafter.encoder.pipeline.EncodeMain"
 _QUALITY_MAIN = "mod.kelvinlby.opencrafter.encoder.quality.QualityMain"
 _LABEL_MAIN = "mod.kelvinlby.opencrafter.encoder.quality.LabelMain"
 _DEFAULT_RUNTIME_MC_VERSION = "26.3"
+_CLASSPATH_ARGFILE_THRESHOLD = 8192
 
 
 @dataclass(frozen=True)
@@ -175,20 +179,71 @@ def _load_or_build_repo_spec(repo: Path, *, auto_build: bool) -> LaunchSpec:
     return LaunchSpec.from_file(spec_path)
 
 
+def needs_classpath_argfile(classpath_str: str) -> bool:
+    """Returns True when ``-cp`` should be passed via a Java ``@argfile`` to avoid command-line limits."""
+    return sys.platform == "win32" or len(classpath_str) > _CLASSPATH_ARGFILE_THRESHOLD
+
+
+def write_classpath_argfile(classpath_str: str, argfile_path: Path) -> Path:
+    """Writes a Java 9+ ``@argfile`` containing ``-cp "<escaped classpath>"``."""
+    argfile_path.parent.mkdir(parents=True, exist_ok=True)
+    escaped = classpath_str.replace("\\", "\\\\").replace('"', '\\"')
+    argfile_path.write_text(f'-cp\n"{escaped}"\n', encoding="utf-8")
+    return argfile_path
+
+
+def translation_cache_target(cache_dir: Path, source: Path) -> Path:
+    """Deterministic cache file path matching Java ``RecordingTranslator.cacheTarget``."""
+    resolved = source.expanduser().resolve()
+    digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
+    return cache_dir / f"{base_recording_name(resolved)}-{digest}.mcrec"
+
+
+def _source_latest_mtime_ns(source: Path) -> int | None:
+    try:
+        if source.is_dir():
+            mtimes = [source.stat().st_mtime_ns]
+            for child in source.iterdir():
+                try:
+                    mtimes.append(child.stat().st_mtime_ns)
+                except OSError:
+                    pass
+            return max(mtimes)
+        return source.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
 @contextlib.contextmanager
 def exclusive_file_lock(lock_path: Path) -> Iterator[None]:
-    """Acquires an exclusive advisory lock on ``lock_path`` (POSIX ``flock``; best-effort elsewhere)."""
+    """Acquires an exclusive advisory lock on ``lock_path`` (``fcntl.flock`` on POSIX, ``msvcrt.locking`` on Windows)."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        if sys.platform != "win32":
+        if sys.platform == "win32":
+            import msvcrt
+
+            while True:
+                os.lseek(fd, 0, os.SEEK_SET)
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                    break
+                except OSError as err:
+                    if err.errno != errno.EDEADLK:
+                        raise
+        else:
             import fcntl
 
             fcntl.flock(fd, fcntl.LOCK_EX)
         try:
             yield
         finally:
-            if sys.platform != "win32":
+            if sys.platform == "win32":
+                import msvcrt
+
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
                 import fcntl
 
                 fcntl.flock(fd, fcntl.LOCK_UN)
@@ -213,21 +268,31 @@ class JavaRuntime:
         cwd: Path | None = None,
         capture_output: bool = True,
     ) -> subprocess.CompletedProcess[str]:
-        cmd = [
-            self.spec.java,
-            f"-Xmx{max_heap}",
-            "--enable-native-access=ALL-UNNAMED",
-            "-cp",
-            self.spec.classpath_str,
-            main_class,
-            *args,
-        ]
-        if cwd is not None:
-            result = subprocess.run(cmd, cwd=str(cwd), capture_output=capture_output, text=True)
-        else:
-            # Log4j on the Minecraft classpath writes logs/ into cwd; isolate helper calls in a temp dir.
-            with tempfile.TemporaryDirectory(prefix="opencrafter-java-") as tmp_cwd:
-                result = subprocess.run(cmd, cwd=tmp_cwd, capture_output=capture_output, text=True)
+        with contextlib.ExitStack() as stack:
+            if cwd is not None:
+                run_cwd = str(cwd)
+                argfile_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="opencrafter-cp-")))
+            else:
+                # Log4j on the Minecraft classpath writes logs/ into cwd; isolate helper calls in a temp dir.
+                run_cwd = stack.enter_context(tempfile.TemporaryDirectory(prefix="opencrafter-java-"))
+                argfile_dir = Path(run_cwd)
+
+            cp_str = self.spec.classpath_str
+            if needs_classpath_argfile(cp_str):
+                argfile = write_classpath_argfile(cp_str, argfile_dir / "cp.argfile")
+                cp_args: list[str] = [f"@{argfile}"]
+            else:
+                cp_args = ["-cp", cp_str]
+
+            cmd = [
+                self.spec.java,
+                f"-Xmx{max_heap}",
+                "--enable-native-access=ALL-UNNAMED",
+                *cp_args,
+                main_class,
+                *args,
+            ]
+            result = subprocess.run(cmd, cwd=run_cwd, capture_output=capture_output, text=True)
         if result.returncode != 0:
             detail = ((result.stderr or "") or (result.stdout or "")).strip()
             suffix = f": {detail}" if detail else ""
@@ -273,9 +338,9 @@ class JavaRuntime:
         self._run_prep_json(
             "prepare-profile",
             "--profile",
-            str(profile.resolve()),
+            str(profile.expanduser().resolve()),
             "--target",
-            str(target.resolve()),
+            str(target.expanduser().resolve()),
             "--backend",
             backend,
             max_heap="512m",
@@ -285,7 +350,7 @@ class JavaRuntime:
     def scan_inputs(self, inputs: Sequence[Path]) -> list[dict[str, Any]]:
         args: list[str] = []
         for path in inputs:
-            args.extend(["--input", str(path.resolve())])
+            args.extend(["--input", str(path.expanduser().resolve())])
         return self._run_prep_json("scan", *args, max_heap="1g")
 
     def translate_recording(
@@ -298,15 +363,16 @@ class JavaRuntime:
     ) -> dict[str, Any]:
         args = [
             "--input",
-            str(source.resolve()),
+            str(source.expanduser().resolve()),
             "--output",
-            str(output.resolve()),
+            str(output.expanduser().resolve()),
             "--work",
-            str(via_dir.resolve()),
+            str(via_dir.expanduser().resolve()),
         ]
         if via is not None:
             args.append(f"--via-enabled={'true' if via.enabled else 'false'}")
             args.append(f"--max-failure-share={via.max_failure_share}")
+            args.append(f"--min-failure-allowance={via.min_failure_allowance}")
         return self._run_prep_json("translate", *args, max_heap="2g")
 
     def translate_recording_cached(
@@ -318,11 +384,14 @@ class JavaRuntime:
         via: ViaConfig | None = None,
     ) -> tuple[Path, bool]:
         """Race-free translation into a shared cache file using an exclusive lock and atomic replace."""
-        target = target.resolve()
+        source_resolved = source.expanduser().resolve()
+        target = target.expanduser().resolve()
         lock_path = target.with_name(f"{target.name}.lock")
         with exclusive_file_lock(lock_path):
             if target.is_file() and target.stat().st_size > 0:
-                return target, False
+                src_mtime = _source_latest_mtime_ns(source_resolved)
+                if src_mtime is None or target.stat().st_mtime_ns > src_mtime:
+                    return target, False
             tmp_target = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
             try:
                 result = self.translate_recording(source, tmp_target, via_dir, via=via)
@@ -343,16 +412,18 @@ class JavaRuntime:
         workers: int = 2,
         config: QualityConfig | None = None,
     ) -> Path:
-        cache = cache_dir if cache_dir is not None else Path(str(output_dir) + ".cache")
+        input_resolved = input_dir.expanduser().resolve()
+        output_resolved = output_dir.expanduser().resolve()
+        cache = cache_dir.expanduser().resolve() if cache_dir is not None else Path(str(output_resolved) + ".cache")
         with tempfile.TemporaryDirectory(prefix="opencrafter-quality-") as tmp_dir:
             tmp_path = Path(tmp_dir)
             args = [
                 "--input",
-                str(input_dir.resolve()),
+                str(input_resolved),
                 "--output",
-                str(output_dir.resolve()),
+                str(output_resolved),
                 "--cache",
-                str(cache.resolve()),
+                str(cache),
                 "--workers",
                 str(max(1, workers)),
             ]
@@ -361,7 +432,7 @@ class JavaRuntime:
                 cfg_file.write_text(config.to_json(), encoding="utf-8")
                 args.extend(["--config", str(cfg_file)])
             self._run_java(_QUALITY_MAIN, args, max_heap="4g", cwd=tmp_path)
-        return output_dir / "clips.jsonl"
+        return output_dir.expanduser() / "clips.jsonl"
 
     def label_recordings(
         self,
@@ -375,18 +446,18 @@ class JavaRuntime:
             tmp_path = Path(tmp_dir)
             args = [
                 "--input",
-                str(clips_jsonl.resolve()),
+                str(clips_jsonl.expanduser().resolve()),
                 "--output",
-                str(output_dir.resolve()),
+                str(output_dir.expanduser().resolve()),
             ]
             if config is not None:
                 cfg_file = tmp_path / "label.json"
                 cfg_file.write_text(config.to_json(), encoding="utf-8")
                 args.extend(["--config", str(cfg_file)])
             if via_cache is not None:
-                args.extend(["--via-cache", str(via_cache.resolve())])
+                args.extend(["--via-cache", str(via_cache.expanduser().resolve())])
             self._run_java(_LABEL_MAIN, args, max_heap="4g", cwd=tmp_path)
-        return output_dir / "labels.jsonl.gz"
+        return output_dir.expanduser() / "labels.jsonl.gz"
 
     def encode_recordings(
         self,

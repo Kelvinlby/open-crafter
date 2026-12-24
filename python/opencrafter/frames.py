@@ -225,7 +225,10 @@ class FrameReader:
 
     @property
     def writer_pid(self) -> int:
-        return self._map.q(H_WRITER_PID)
+        mapping = self._map
+        if mapping is None:
+            raise ValueError("FrameReader is closed")
+        return mapping.q(H_WRITER_PID)
 
     def latest(self, copy: bool = False) -> Frame | None:
         """The newest committed frame, or None if none was published yet."""
@@ -351,7 +354,7 @@ class FrameReader:
                     height=mapping.d(entry + E_HEIGHT),
                     offset=mapping.q(entry + E_OFFSET),
                     size=mapping.q(entry + E_SIZE))
-            except (UnicodeDecodeError, TypeError):
+            except (UnicodeDecodeError, TypeError, ValueError):
                 return None
             if info.offset + info.size > mapping.slot_size or info.size != _expected_size(info):
                 return None

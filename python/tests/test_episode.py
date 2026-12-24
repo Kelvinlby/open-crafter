@@ -226,3 +226,104 @@ def test_flowviz_closes_streams_on_error(tmp_path: Path, monkeypatch: pytest.Mon
 
     assert len(opened_streams) >= 1
     assert all(s.closed for s in opened_streams)
+
+
+def test_episode_len_stats_frames_null_video_and_stderr_drain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    ep_dir = tmp_path / "ep-stats"
+    ep_dir.mkdir()
+    info = {
+        "name": "ep-stats",
+        "stats": {"frames": 42},
+        "config": {
+            "fps": 20.0,
+            "width": 2,
+            "height": 2,
+            "rgb": {"file": None},
+        },
+    }
+    (ep_dir / "episode.json").write_text(json.dumps(info), encoding="utf-8")
+    (ep_dir / "rgb.mkv").write_bytes(b"fake-video")
+
+    with Episode(ep_dir) as ep:
+        assert len(ep) == 42
+        assert ep.video == ep_dir / "rgb.mkv"
+
+    # Verify rgb_frames drains >64 KiB of stderr without deadlocking and reports error cleanly.
+    import subprocess as sp
+    import sys
+
+    script = (
+        "import sys; "
+        "sys.stderr.buffer.write(b'E' * (128 * 1024)); sys.stderr.buffer.flush(); "
+        "sys.stdout.buffer.write(bytes(2 * 2 * 3)); sys.stdout.buffer.flush(); "
+        "sys.exit(1)"
+    )
+    real_popen = sp.Popen
+
+    def fake_popen(cmd: Any, **kwargs: Any):
+        return real_popen([sys.executable, "-c", script], **kwargs)
+
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr("subprocess.Popen", fake_popen)
+    with Episode(ep_dir) as ep:
+        gen = ep.rgb_frames()
+        first = next(gen)
+        assert first.shape == (2, 2, 3)
+        with pytest.raises(RuntimeError, match="ffmpeg failed decoding"):
+            next(gen)
+
+
+def test_encoded_dataset_include_meta_override_in_adapters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import sys
+    import types
+
+    ep_dir = tmp_path / "ep-meta"
+    _make_synthetic_episode(ep_dir, num_frames=3, width=4, height=3)
+
+    # Install lightweight fake torch/tf/hf modules
+    class _FakeTensor:
+        def __init__(self, arr: np.ndarray):
+            self.arr = arr
+
+    torch_mod = types.ModuleType("torch")
+    torch_mod.from_numpy = lambda arr: _FakeTensor(arr)
+    torch_mod.distributed = types.SimpleNamespace(is_available=lambda: False, is_initialized=lambda: False)
+    utils_mod = types.ModuleType("torch.utils")
+    data_mod = types.ModuleType("torch.utils.data")
+
+    class _IterableDataset:
+        pass
+
+    data_mod.IterableDataset = _IterableDataset
+    data_mod.get_worker_info = lambda: None
+    utils_mod.data = data_mod
+    torch_mod.utils = utils_mod
+    monkeypatch.setitem(sys.modules, "torch", torch_mod)
+    monkeypatch.setitem(sys.modules, "torch.utils", utils_mod)
+    monkeypatch.setitem(sys.modules, "torch.utils.data", data_mod)
+
+    tf_mod = types.ModuleType("tensorflow")
+    tf_mod.uint8 = "uint8"
+    tf_mod.float32 = "float32"
+    tf_mod.bool = "bool"
+    tf_mod.string = "string"
+    tf_mod.TensorSpec = lambda shape, dtype: {"shape": shape, "dtype": dtype}
+    tf_mod.data = types.SimpleNamespace(
+        Dataset=types.SimpleNamespace(from_generator=lambda gen, output_signature: list(gen()))
+    )
+    monkeypatch.setitem(sys.modules, "tensorflow", tf_mod)
+
+    hf_mod = types.ModuleType("datasets")
+    hf_mod.IterableDataset = types.SimpleNamespace(from_generator=lambda gen: list(gen()))
+    monkeypatch.setitem(sys.modules, "datasets", hf_mod)
+
+    ds = EncodedDataset(ep_dir, streams=("optical_flow",), include_meta=False, as_dict=True)
+    # Overriding include_meta=True on adapters must actually load frames.jsonl.zst metadata!
+    torch_rows = list(ds.to_torch(include_meta=True))
+    assert torch_rows[0]["meta"] == {"frame_index": 0, "tick": 0}
+
+    tf_rows = list(ds.to_tf_dataset(include_meta=True))
+    assert json.loads(tf_rows[1]["meta_json"]) == {"frame_index": 1, "tick": 2}
+
+    hf_rows = list(ds.to_hf_dataset(include_meta=True))
+    assert hf_rows[2]["meta"] == {"frame_index": 2, "tick": 4}

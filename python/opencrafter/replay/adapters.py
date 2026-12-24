@@ -106,20 +106,36 @@ def iter_batches(
     *,
     batch_size: int,
     drop_last: bool = False,
-    channels_first: bool = False,
+    channels_first: bool | None = None,
     include_meta: bool = True,
 ) -> Iterator[dict[str, Any]]:
     """Yields collated NumPy batches of size ``batch_size`` (ideal for JAX, Flax and custom loops)."""
     if batch_size < 1:
         raise ValueError("batch_size must be >= 1")
-    buf: list[Any] = []
+    src_cf = bool(getattr(samples, "channels_first", False))
+    dst_cf = src_cf if channels_first is None else bool(channels_first)
+    cfg = getattr(samples, "config", None)
+    stream_names = (
+        tuple(cfg.streams)
+        if (cfg is not None and hasattr(cfg, "streams"))
+        else getattr(samples, "streams", None)
+    )
+    buf: list[dict[str, Any]] = []
     for sample in samples:
-        buf.append(sample)
+        buf.append(
+            _adapt_sample(
+                sample,
+                src_channels_first=src_cf,
+                dst_channels_first=dst_cf,
+                include_meta=include_meta,
+                stream_names=stream_names,
+            )
+        )
         if len(buf) == batch_size:
-            yield collate_numpy(buf, channels_first=channels_first, include_meta=include_meta)
+            yield collate_numpy(buf, channels_first=False, include_meta=include_meta)
             buf.clear()
     if buf and not drop_last:
-        yield collate_numpy(buf, channels_first=channels_first, include_meta=include_meta)
+        yield collate_numpy(buf, channels_first=False, include_meta=include_meta)
 
 
 def torch_collate(
@@ -145,7 +161,10 @@ def torch_collate(
         if all(torch.is_tensor(v) for v in values):
             batch[key] = torch.stack(values, dim=0)
         elif all(isinstance(v, np.ndarray) for v in values):
-            batch[key] = torch.from_numpy(np.stack(values, axis=0))
+            stacked = np.stack(values, axis=0)
+            if not stacked.flags.writeable:
+                stacked = stacked.copy()
+            batch[key] = torch.from_numpy(stacked)
         elif all(isinstance(v, (int, float, np.number)) and not isinstance(v, bool) for v in values):
             batch[key] = torch.as_tensor(values)
         else:
@@ -198,6 +217,8 @@ def to_torch_dataset(
     except ImportError as exc:  # pragma: no cover
         raise ImportError('PyTorch adapter requires torch: pip install "opencrafter[torch]"') from exc
 
+    if include_meta and getattr(dataset, "include_meta", True) is False and hasattr(dataset, "_with_include_meta"):
+        dataset = dataset._with_include_meta(True)
     # Resolve clips/episodes up front so spawned DataLoader workers never re-run QualityMain / scan.
     if hasattr(dataset, "prepare"):
         dataset.prepare()
@@ -309,7 +330,10 @@ def _make_torch_iterable_dataset(
                 converted: dict[str, Any] = {}
                 for key, value in sample.items():
                     if isinstance(value, np.ndarray):
-                        converted[key] = torch.from_numpy(np.ascontiguousarray(value))
+                        arr = np.ascontiguousarray(value)
+                        if not arr.flags.writeable:
+                            arr = arr.copy()
+                        converted[key] = torch.from_numpy(arr)
                     else:
                         converted[key] = value
                 yield converted
@@ -329,6 +353,8 @@ def to_tf_dataset(
     except ImportError as exc:  # pragma: no cover
         raise ImportError('TensorFlow adapter requires tensorflow: pip install "opencrafter[tensorflow]"') from exc
 
+    if include_meta and getattr(dataset, "include_meta", True) is False and hasattr(dataset, "_with_include_meta"):
+        dataset = dataset._with_include_meta(True)
     streams, height, width = _dataset_stream_schema(dataset)
     window_size = getattr(dataset, "window_size", None)
     signature: dict[str, Any] = {}
@@ -344,6 +370,8 @@ def to_tf_dataset(
         signature["meta_json"] = tf.TensorSpec(shape=(), dtype=tf.string)
         signature["labels_json"] = tf.TensorSpec(shape=(), dtype=tf.string)
 
+    if include_meta and getattr(dataset, "include_meta", True) is False and hasattr(dataset, "_with_include_meta"):
+        dataset = dataset._with_include_meta(True)
     src_cf = bool(getattr(dataset, "channels_first", False))
 
     def generator() -> Iterator[dict[str, Any]]:
@@ -379,6 +407,8 @@ def to_hf_dataset(
     except ImportError as exc:  # pragma: no cover
         raise ImportError('HuggingFace adapter requires datasets: pip install "opencrafter[hf]"') from exc
 
+    if include_meta and getattr(dataset, "include_meta", True) is False and hasattr(dataset, "_with_include_meta"):
+        dataset = dataset._with_include_meta(True)
     src_cf = bool(getattr(dataset, "channels_first", False))
     cfg = getattr(dataset, "config", None)
     stream_names = tuple(cfg.streams) if (cfg is not None and hasattr(cfg, "streams")) else getattr(dataset, "streams", None)

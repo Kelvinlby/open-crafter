@@ -194,7 +194,121 @@ def test_resolve_clips_quality_false_with_label_true(tmp_path: Path):
     rec = tmp_path / "demo.mcrec"
     rec.write_bytes(b"fake")
 
-    class _FakeRuntime:
+    # 1. Standard runtime with filter_recordings: quality=False + label=True runs permissive QualityMain
+    #    to obtain real [loaded, playableEnd] intervals instead of synthesizing [0, duration].
+    class _FullFakeRuntime:
+        def __init__(self) -> None:
+            self.filter_calls: list[tuple[Path, Path, Any, int, Any]] = []
+            self.label_calls: list[tuple[Path, Path, Any, Any]] = []
+
+        def filter_recordings(
+            self,
+            input_dir: Path,
+            output_dir: Path,
+            *,
+            cache_dir: Path | None = None,
+            workers: int = 2,
+            config: Any = None,
+        ) -> Path:
+            self.filter_calls.append((input_dir, output_dir, cache_dir, workers, config))
+            output_dir.mkdir(parents=True, exist_ok=True)
+            manifest = output_dir / "clips.jsonl"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "source": str(rec.resolve()),
+                        "connection": "conn-9",
+                        "startMicros": 1_500_000,
+                        "endMicros": 10_000_000,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            return manifest
+
+        def label_recordings(
+            self,
+            clips_jsonl: Path,
+            output_dir: Path,
+            *,
+            config: Any = None,
+            via_cache: Any = None,
+        ) -> Path:
+            self.label_calls.append((clips_jsonl, output_dir, config, via_cache))
+            output_dir.mkdir(parents=True, exist_ok=True)
+            out = output_dir / "labels.jsonl.gz"
+            with gzip.open(out, "wt", encoding="utf-8") as h:
+                h.write(
+                    json.dumps(
+                        {
+                            "clip": {
+                                "source": str(rec.resolve()),
+                                "connection": "conn-9",
+                                "startMicros": 1_500_000,
+                                "endMicros": 10_000_000,
+                            },
+                            "dominant": "combat",
+                            "supportedMicros": 3_500_000,
+                            "spans": [
+                                {
+                                    "startMicros": 1_500_000,
+                                    "endMicros": 5_000_000,
+                                    "label": "combat",
+                                    "evidence": "fight",
+                                    "supported": True,
+                                },
+                                {
+                                    "startMicros": 5_000_000,
+                                    "endMicros": 10_000_000,
+                                    "label": "traveling",
+                                    "evidence": "movement",
+                                    "supported": True,
+                                },
+                            ],
+                        }
+                    )
+                    + "\n"
+                )
+            return out
+
+    via_override = ViaConfig(enabled=True, max_failure_share=0.05, min_failure_allowance=25)
+    full_rt = _FullFakeRuntime()
+    clips = resolve_clips(
+        rec,
+        filter_config=FilterConfig(
+            quality=False,
+            label=True,
+            allowed_labels=("combat",),
+            supported_only=True,
+            via=via_override,
+        ),
+        runtime=full_rt,  # type: ignore[arg-type]
+        work_dir=tmp_path / "work-full",
+    )
+    assert len(full_rt.filter_calls) == 1
+    q_cfg = full_rt.filter_calls[0][4]
+    assert isinstance(q_cfg, QualityConfig)
+    assert q_cfg.min_session_seconds == 0
+    assert q_cfg.min_clip_seconds == 0
+    assert q_cfg.strict_metadata is False
+    assert q_cfg.check_idle is False
+    assert q_cfg.check_discontinuity is False
+    assert q_cfg.check_tick_rate is False
+    assert q_cfg.check_spin is False
+    assert q_cfg.check_action_flood is False
+    assert q_cfg.check_periodic_speed is False
+    assert q_cfg.check_loops is False
+    assert q_cfg.check_regular_actions is False
+    assert q_cfg.check_stationary_farming is False
+    assert q_cfg.via == via_override
+    assert len(full_rt.label_calls) == 1
+    assert len(clips) == 1
+    assert (clips[0].start_micros, clips[0].end_micros) == (1_500_000, 5_000_000)
+    assert clips[0].labels is not None and clips[0].labels.dominant == "combat"
+
+    # 2. Fallback path when fake runtime lacks filter_recordings
+    class _ScanOnlyRuntime:
         def __init__(self) -> None:
             self.label_calls: list[tuple[Path, Path, Any, Any]] = []
 
@@ -241,13 +355,6 @@ def test_resolve_clips_quality_false_with_label_true(tmp_path: Path):
                                     "evidence": "fight",
                                     "supported": True,
                                 },
-                                {
-                                    "startMicros": 5_000_000,
-                                    "endMicros": 10_000_000,
-                                    "label": "traveling",
-                                    "evidence": "movement",
-                                    "supported": True,
-                                },
                             ],
                         }
                     )
@@ -255,20 +362,18 @@ def test_resolve_clips_quality_false_with_label_true(tmp_path: Path):
                 )
             return out
 
-    fake_rt = _FakeRuntime()
-    clips = resolve_clips(
+    scan_rt = _ScanOnlyRuntime()
+    fallback_clips = resolve_clips(
         rec,
         filter_config=FilterConfig(quality=False, label=True, allowed_labels=("combat",), supported_only=True),
-        runtime=fake_rt,  # type: ignore[arg-type]
-        work_dir=tmp_path / "work",
+        runtime=scan_rt,  # type: ignore[arg-type]
+        work_dir=tmp_path / "work-fallback",
     )
-    assert len(fake_rt.label_calls) == 1
-    assert len(clips) == 1
-    assert (clips[0].start_micros, clips[0].end_micros) == (0, 5_000_000)
-    assert clips[0].labels is not None and clips[0].labels.dominant == "combat"
+    assert len(scan_rt.label_calls) == 1
+    assert [(c.start_micros, c.end_micros) for c in fallback_clips] == [(0, 5_000_000)]
 
-    # Clear error when recording lacks connectionId
-    class _NoConnRuntime(_FakeRuntime):
+    # Clear error when fallback recording lacks connectionId
+    class _NoConnRuntime(_ScanOnlyRuntime):
         def scan_inputs(self, inputs: list[Path]) -> list[dict[str, Any]]:
             return [{"path": str(rec.resolve()), "name": "demo", "durationSeconds": 10.0}]
 
@@ -678,11 +783,12 @@ def test_java_runtime_cli_contracts_and_launch_spec_resolution(tmp_path: Path, m
         tmp_path / "in.mcrec",
         tmp_path / "out.mcrec",
         tmp_path / "via",
-        via=ViaConfig(enabled=False, max_failure_share=0.02),
+        via=ViaConfig(enabled=False, max_failure_share=0.02, min_failure_allowance=7),
     )
     _, t_args, _ = invocations[-1]
     assert "--via-enabled=false" in t_args
     assert "--max-failure-share=0.02" in t_args
+    assert "--min-failure-allowance=7" in t_args
     assert "--json-out" in t_args
 
     runtime.filter_recordings(
@@ -729,3 +835,491 @@ def test_java_runtime_cli_contracts_and_launch_spec_resolution(tmp_path: Path, m
     assert "--stall-minutes=15" in e_args
     assert "--force" in e_args
     assert "--reserve-gb=30" in e_args
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for verified replay bugs, contract gaps, and edge cases
+# ---------------------------------------------------------------------------
+
+
+def test_unknown_protocol_clip_triggers_translation_check_and_caches(tmp_path: Path):
+    from opencrafter.replay import ReplayWorkerError
+    from opencrafter.replay.runtime import translation_cache_target
+
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    native_rec = tmp_path / "native.mcrec"
+    native_rec.write_bytes(b"native")
+    old_rec = tmp_path / "old_1_21.mcrec"
+    old_rec.write_bytes(b"old")
+
+    class _FakeRt:
+        spec = LaunchSpec("java", (), (), "Main", (), "", protocol_version=777)
+
+        def __init__(self) -> None:
+            self.calls: list[tuple[Path, Path]] = []
+
+        def translate_recording(self, source: Path, output: Path, via_dir: Path, *, via: Any = None) -> dict[str, Any]:
+            self.calls.append((source, output))
+            if source.name == "native.mcrec":
+                return {"playable": str(source), "translated": False}
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(b"translated")
+            return {"playable": str(output), "translated": True}
+
+        def translate_recording_cached(
+            self, source: Path, target: Path, via_dir: Path, *, via: Any = None
+        ) -> tuple[Path, bool]:
+            res = self.translate_recording(source, target, via_dir, via=via)
+            return Path(res["playable"]), bool(res.get("translated"))
+
+    rt = _FakeRt()
+    cache_dir = tmp_path / "via-cache"
+    worker = ReplayWorker(
+        profile,
+        ReplayConfig(via=ViaConfig(enabled=True)),
+        work_dir=tmp_path / "w2",
+        translation_cache_dir=cache_dir,
+        _runtime=rt,  # type: ignore[arg-type]
+    )
+    try:
+        # Clips loaded from clips.jsonl have protocol_version=None: must check translation once per source.
+        c_native_1 = Clip(source=str(native_rec), name="n1", protocol_version=None, needs_translation=False)
+        c_native_2 = Clip(source=str(native_rec), name="n2", protocol_version=None, needs_translation=False)
+        p1, cl1 = worker._ensure_native_recording(c_native_1)
+        p2, cl2 = worker._ensure_native_recording(c_native_2)
+        assert p1 == native_rec and cl1 is None
+        assert p2 == native_rec and cl2 is None
+        assert len(rt.calls) == 1  # cached after first header check!
+
+        c_old_1 = Clip(source=str(old_rec), name="o1", protocol_version=None, needs_translation=False)
+        c_old_2 = Clip(source=str(old_rec), name="o2", protocol_version=None, needs_translation=False)
+        po1, clo1 = worker._ensure_native_recording(c_old_1)
+        po2, clo2 = worker._ensure_native_recording(c_old_2)
+        expected_target = translation_cache_target(cache_dir, old_rec)
+        assert expected_target.name.startswith("old_1_21-") and expected_target.name.endswith(".mcrec")
+        assert po1 == expected_target and clo1 is None
+        assert po2 == expected_target and clo2 is None
+        assert len(rt.calls) == 2  # translated only once!
+    finally:
+        worker.close()
+
+    # via.enabled=False with clip.needs_translation=True raises ReplayWorkerError
+    worker_no_via = ReplayWorker(
+        profile,
+        ReplayConfig(via=ViaConfig(enabled=False)),
+        work_dir=tmp_path / "w3",
+        _runtime=rt,  # type: ignore[arg-type]
+    )
+    try:
+        c_need = Clip(source=str(old_rec), name="need", needs_translation=True)
+        with pytest.raises(ReplayWorkerError, match="ViaVersion"):
+            worker_no_via._ensure_native_recording(c_need)
+    finally:
+        worker_no_via.close()
+
+
+def test_translation_cache_mtime_invalidation_and_translate_recordings_via_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import os
+    from opencrafter.replay.pipeline import translate_recordings
+    from opencrafter.replay.runtime import translation_cache_target
+
+    spec = LaunchSpec("java", (), (), "Main", (), "")
+    runtime = JavaRuntime(spec)
+    src = tmp_path / "session.mcrec"
+    src.write_bytes(b"v1")
+    cache_dir = tmp_path / "cache"
+    target = translation_cache_target(cache_dir, src)
+    via_dir = tmp_path / "via"
+    calls = 0
+
+    def fake_translate(source: Path, output: Path, vdir: Path, *, via: Any = None) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(f"translated-{calls}".encode())
+        return {"playable": str(output), "translated": True}
+
+    runtime.translate_recording = fake_translate  # type: ignore[method-assign]
+
+    p1, did1 = runtime.translate_recording_cached(src, target, via_dir)
+    assert did1 is True and calls == 1
+    # Make cached file strictly newer than source -> cache hit
+    now = time.time()
+    os.utime(src, (now - 10, now - 10))
+    os.utime(target, (now, now))
+    p2, did2 = runtime.translate_recording_cached(src, target, via_dir)
+    assert did2 is False and calls == 1 and p2 == target.resolve()
+
+    # Touch source to be newer than cached file -> must re-translate!
+    os.utime(src, (now + 20, now + 20))
+    p3, did3 = runtime.translate_recording_cached(src, target, via_dir)
+    assert did3 is True and calls == 2 and p3.read_bytes() == b"translated-2"
+
+    # translate_recordings must keep via_dir under out_root / "via" even if via.cache_dir is set.
+    out_root = tmp_path / "translated-out"
+    user_cache = tmp_path / "user-cache"
+    seen_via_dirs: list[Path] = []
+
+    class _MockRt:
+        def scan_inputs(self, inputs: Any) -> list[dict[str, Any]]:
+            return [{"path": str(src), "needsTranslation": True}]
+
+        def translate_recording_cached(
+            self, source: Path, target_path: Path, vdir: Path, *, via: Any = None
+        ) -> tuple[Path, bool]:
+            seen_via_dirs.append(vdir)
+            assert target_path == translation_cache_target(out_root, src)
+            return target_path, True
+
+    monkeypatch.setattr("opencrafter.replay.pipeline.resolve_launch_spec", lambda *a, **kw: spec)
+    monkeypatch.setattr("opencrafter.replay.pipeline.JavaRuntime", lambda s: _MockRt())
+    translate_recordings(src, out_root, via=ViaConfig(cache_dir=user_cache))
+    assert seen_via_dirs == [out_root.resolve() / "via"]
+
+
+def test_protocol_validation_drain_timeout_and_error_wrapping(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import socket
+    import struct
+    from opencrafter.replay import ReplayWorkerError
+    from opencrafter.replay.protocol import MAX_MESSAGE_BYTES, MSG_FRAME, StreamConnection, StreamProtocolError
+    from opencrafter.replay.worker import RenderedEpisode
+
+    # 1. Unknown msg_type and oversized length raise StreamProtocolError before allocating
+    s1, s2 = socket.socketpair()
+    try:
+        conn = StreamConnection(s1)
+        s2.sendall(struct.pack(">BI", 0xFF, 0))
+        with pytest.raises(StreamProtocolError, match="unknown OCST message type"):
+            conn.read_message(timeout=1.0)
+        s2.sendall(struct.pack(">BI", MSG_FRAME, MAX_MESSAGE_BYTES + 1))
+        with pytest.raises(StreamProtocolError, match="exceeds maximum"):
+            conn.read_message(timeout=1.0)
+    finally:
+        s1.close()
+        s2.close()
+
+    # 2. _drain_until_end exits cleanly when deadline expires instead of looping infinitely
+    class _DeadTrackerWorker:
+        def __init__(self) -> None:
+            self.dead = False
+            self.released = False
+
+        def _mark_dead(self) -> None:
+            self.dead = True
+
+        def _release_episode(self) -> None:
+            self.released = True
+
+        def log_tail(self) -> str:
+            return "tail"
+
+    class _EndlessFramesConn:
+        def read_message(self, timeout: float | None = None) -> tuple[int, bytes]:
+            return (MSG_FRAME, b"")
+
+        def send_cancel_job(self) -> None:
+            pass
+
+    now = [100.0]
+
+    def fake_monotonic() -> float:
+        now[0] += 35.0  # exceeds 60s deadline on 2nd check
+        return now[0]
+
+    monkeypatch.setattr("opencrafter.replay.worker.time.monotonic", fake_monotonic)
+    dw = _DeadTrackerWorker()
+    ep = RenderedEpisode(dw, _EndlessFramesConn(), {"name": "ep", "config": {"fps": 20.0}}, None)  # type: ignore[arg-type]
+    ep._drain_until_end()
+    assert dw.dead is True
+    assert ep._finished is True
+
+    # 3. TimeoutError / StreamProtocolError inside iter_frames wraps into ReplayWorkerError
+    for exc in (TimeoutError("timed out"), StreamProtocolError("corrupt"), EOFError("eof")):
+        dw2 = _DeadTrackerWorker()
+
+        class _BoomConn:
+            def __init__(self, err: BaseException):
+                self.err = err
+
+            def read_message(self, timeout: float | None = None):
+                raise self.err
+
+        ep2 = RenderedEpisode(dw2, _BoomConn(exc), {"name": "ep2", "config": {"fps": 20.0}}, None)  # type: ignore[arg-type]
+        with pytest.raises(ReplayWorkerError, match="worker stream error"):
+            list(ep2.iter_frames())
+        assert dw2.dead is True
+        assert ep2._finished is True
+
+
+def test_config_validation_bounds_and_null_json():
+    # PreprocessConfig rotation_lookahead_ticks >= 1
+    with pytest.raises(ValueError, match="rotation_lookahead_ticks"):
+        PreprocessConfig(rotation_lookahead_ticks=0)
+
+    # QualityConfig allows min_clip_seconds=0 and checks Java bounds
+    assert QualityConfig(min_clip_seconds=0).min_clip_seconds == 0
+    for kwargs in (
+        {"min_clip_seconds": -1},
+        {"quiet_path_blocks": -0.1},
+        {"quiet_turn_degrees": float("nan")},
+        {"max_path_per_second": 0.0},
+        {"max_server_corrections_per_second": 0},
+        {"extreme_turn_deg_per_second": -1.0},
+        {"constant_turn_min_deg_per_tick": 0.0},
+        {"action_flood_per_second": 0},
+        {"periodic_speed_autocorr": 0.0},
+        {"periodic_speed_autocorr": 1.1},
+        {"loop_tolerance_blocks": -1.0},
+        {"loop_match_ratio": 0.0},
+        {"loop_match_ratio": 1.5},
+    ):
+        with pytest.raises(ValueError):
+            QualityConfig(**kwargs)
+
+    # LabelConfig allows min_world_y == max_world_y and rejects negative/NaN thresholds
+    assert LabelConfig(min_world_y=10, max_world_y=10).min_world_y == 10
+    with pytest.raises(ValueError, match="min_world_y"):
+        LabelConfig(min_world_y=11, max_world_y=10)
+    for field_name in (
+        "movement_step_blocks",
+        "travel_net_blocks",
+        "travel_path_blocks",
+        "dig_max_net_blocks",
+        "slight_motion_blocks",
+    ):
+        with pytest.raises(ValueError):
+            LabelConfig(**{field_name: -0.1})
+        with pytest.raises(ValueError):
+            LabelConfig(**{field_name: float("nan")})
+
+    # Explicit JSON null for extraArgs / streams + non-finite tick_phase
+    rgb = RgbCodecConfig.from_mapping({"extraArgs": None, "file": None})
+    assert rgb.extra_args == () and rgb.file == "rgb.mkv"
+    assert ReplayConfig.from_mapping({"streams": None}).streams == ("rgb",)
+    assert EncodeConfig.from_mapping({"streams": None}).streams == ("rgb",)
+    with pytest.raises(ValueError, match="tick_phase"):
+        ReplayConfig(tick_phase=float("nan"))
+    with pytest.raises(ValueError, match="tick_phase"):
+        EncodeConfig(tick_phase=float("inf"))
+
+
+def test_iter_batches_no_double_transpose_and_writable_torch_tensors(monkeypatch: pytest.MonkeyPatch):
+    from opencrafter.replay import iter_batches
+
+    # 1. Standalone iter_batches must not double-transpose a channels_first=True dataset
+    ds_cf = _StubDataset(channels_first=True, as_dict=False)
+    batches_default = list(iter_batches(ds_cf, batch_size=1))
+    assert batches_default[0]["rgb"].shape == (1, 3, 4, 5)
+    batches_cf = list(iter_batches(ds_cf, batch_size=1, channels_first=True))
+    assert batches_cf[0]["rgb"].shape == (1, 3, 4, 5)
+    batches_cl = list(iter_batches(ds_cf, batch_size=1, channels_first=False))
+    assert batches_cl[0]["rgb"].shape == (1, 4, 5, 3)
+
+    # 2. Read-only NumPy arrays must be copied to writable before torch.from_numpy
+    seen_writeable: list[bool] = []
+    torch_mod = _install_fake_torch(monkeypatch)
+    orig_from_numpy = torch_mod.from_numpy
+
+    def checking_from_numpy(arr: np.ndarray) -> Any:
+        seen_writeable.append(bool(arr.flags.writeable))
+        return orig_from_numpy(arr)
+
+    torch_mod.from_numpy = checking_from_numpy
+
+    class _ReadOnlyDataset(_StubDataset):
+        def __iter__(self):
+            ro = np.frombuffer(bytes(4 * 5 * 3), dtype=np.uint8).reshape(4, 5, 3)
+            assert not ro.flags.writeable
+            yield RenderedFrame(0, 0, {"rgb": ro}, {}, "ep1")
+
+    ro_ds = _ReadOnlyDataset(channels_first=False, as_dict=False)
+    _ = list(to_torch_dataset(ro_ds, channels_first=False))
+    assert seen_writeable == [True]
+
+
+def test_slice_by_labels_drops_unlabeled_and_tiny_max_duration():
+    from opencrafter.replay import apply_clip_filters
+
+    unlabeled = Clip(source="/tmp/a.mcrec", name="a", connection="c1", start_micros=0, end_micros=10_000_000, labels=None)
+    assert apply_clip_filters([unlabeled], FilterConfig(quality=False, allowed_labels=("combat",))) == []
+    assert apply_clip_filters([unlabeled], FilterConfig(quality=False, supported_only=True)) == []
+
+    # Tiny max_duration_seconds with split_long_clips must not infinite loop (chunk_us >= 1)
+    tiny = Clip(source="/tmp/a.mcrec", name="a", connection="c1", start_micros=0, end_micros=3, duration_seconds=3e-6)
+    pieces = apply_clip_filters(
+        [tiny],
+        FilterConfig(quality=False, max_duration_seconds=1e-9, split_long_clips=True),
+    )
+    assert [(c.start_micros, c.end_micros) for c in pieces] == [(0, 1), (1, 2), (2, 3)]
+
+
+def test_worker_partial_dict_overlay_display_fallback_and_argfile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from opencrafter.replay import ReplayWorkerError
+    from opencrafter.replay.worker import _XVFB_TRIGGER, _overlay_replay_config
+
+    base = ReplayConfig(
+        width=640,
+        height=360,
+        fps=10.0,
+        streams=("rgb", "depth"),
+        gpu="cpu",
+        preprocess=PreprocessConfig(slot_pruning=True, rotation_merging=False),
+    )
+    overlaid = _overlay_replay_config(base, {"max_seconds": 5.0, "preprocess": {"slot_pruning": False}}, None)
+    assert (overlaid.width, overlaid.height) == (640, 360)
+    assert overlaid.fps == 10.0
+    assert overlaid.streams == ("rgb", "depth")
+    assert overlaid.gpu == "cpu"
+    assert overlaid.max_seconds == 5.0
+    assert overlaid.preprocess.slot_pruning is False
+    assert overlaid.preprocess.rotation_merging is False  # preserved from base!
+
+    # Display fallback must not try xvfb when xvfb-run is missing
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    long_cp = tuple(str(tmp_path / f"jar_{i:04d}.jar") for i in range(400))
+    spec = LaunchSpec("java", (), long_cp, "Main", (), "")
+    worker = ReplayWorker(profile, ReplayConfig(), work_dir=tmp_path / "w", _runtime=JavaRuntime(spec))
+    try:
+        # Classpath > 8192 chars uses @argfile in both ReplayWorker and JavaRuntime._run_java
+        cmd = worker._build_command("offscreen", "unix:/tmp/s", tmp_path / "cfg.json")
+        assert "-cp" not in cmd
+        argfiles = [a for a in cmd if a.startswith("@")]
+        assert len(argfiles) == 1
+        assert Path(argfiles[0][1:]).read_text(encoding="utf-8").startswith('-cp\n"')
+
+        seen_java_cmd: list[list[str]] = []
+
+        def fake_subproc_run(run_cmd: list[str], **kwargs: Any) -> Any:
+            seen_java_cmd.append(list(run_cmd))
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr("opencrafter.replay.runtime.subprocess.run", fake_subproc_run)
+        JavaRuntime(spec)._run_java("SomeMain", ["--flag"])
+        assert len(seen_java_cmd) == 1
+        assert "-cp" not in seen_java_cmd[0]
+        assert any(a.startswith("@") for a in seen_java_cmd[0])
+
+        # Missing xvfb-run does not mask the original ReplayWorkerError
+        worker._log_path.write_text(_XVFB_TRIGGER + "\n", encoding="utf-8")
+        monkeypatch.setattr("shutil.which", lambda name: None)
+        launched_displays: list[str] = []
+
+        def fake_launch_once(disp: str, dev: Any) -> dict[str, Any]:
+            launched_displays.append(disp)
+            raise ReplayWorkerError("headless vulkan failed")
+
+        worker._launch_once = fake_launch_once  # type: ignore[method-assign]
+        with pytest.raises(ReplayWorkerError, match="headless vulkan failed"):
+            worker._launch_with_display_fallback({"kind": "cpu"})
+        assert launched_displays == ["offscreen"]
+    finally:
+        worker.close()
+
+
+def test_profile_prep_backups_dangling_target_file_and_outside_symlink(tmp_path: Path):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("external-data", encoding="utf-8")
+
+    (profile / "backups").mkdir()
+    (profile / "backups" / "world.zip").write_bytes(b"big")
+    (profile / "dangling.txt").symlink_to(tmp_path / "missing-file")
+    (profile / "nested").mkdir()
+    (profile / "nested" / "broken.txt").symlink_to(tmp_path / "missing-nested")
+    (profile / "ext_link.txt").symlink_to(Path("..") / "outside.txt")
+
+    # Target already exists as a regular file -> must be unlinked cleanly
+    target = tmp_path / "worker-game"
+    target.write_text("stale-file", encoding="utf-8")
+
+    prepare_worker_profile(profile, target)
+    assert target.is_dir()
+    assert not (target / "backups").exists()
+    assert not (target / "dangling.txt").is_symlink() and not (target / "dangling.txt").exists()
+    assert not (target / "nested" / "broken.txt").is_symlink()
+    assert (target / "ext_link.txt").read_text(encoding="utf-8") == "external-data"
+
+
+def test_packet_dataset_factory_tempdir_cleanup_and_early_break_unblocks(tmp_path: Path):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    clips = tuple(Clip(source=str(tmp_path / f"c{i}.mcrec"), name=f"c{i}") for i in range(2))
+
+    # 1. Temp work_dir created for _worker_factory when work_dir=None is cleaned up after iteration
+    seen_dirs: list[Path] = []
+
+    class _QuickEp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc: Any):
+            pass
+
+        def iter_frames(self):
+            yield RenderedFrame(0, 0, {"rgb": np.zeros((2, 2, 3), dtype=np.uint8)}, {}, "c0")
+
+    class _QuickWorker:
+        def replay(self, clip: Any, **kw: Any):
+            return _QuickEp()
+
+        def close(self) -> None:
+            pass
+
+    def factory(wid: int, slot_dir: Path) -> Any:
+        seen_dirs.append(slot_dir)
+        return _QuickWorker()
+
+    ds = PacketDataset(
+        tmp_path,
+        profile,
+        config=ReplayConfig(width=2, height=2),
+        workers=1,
+        _resolved_clips=(clips[0],),
+        _worker_factory=factory,
+    )
+    assert len(list(ds)) == 1
+    assert len(seen_dirs) == 1 and not seen_dirs[0].exists()
+
+    # 2. Early break on multi-worker pool closes active workers immediately to unblock blocking reads
+    class _BlockingWorker:
+        def __init__(self) -> None:
+            self._unblock = threading.Event()
+
+        def replay(self, clip: Any, **kw: Any):
+            worker = self
+
+            class _Ep:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc: Any):
+                    pass
+
+                def iter_frames(self):
+                    yield RenderedFrame(0, 0, {"rgb": np.zeros((2, 2, 3), dtype=np.uint8)}, {}, clip.name)
+                    # Simulate a long blocking socket read until worker.close() interrupts it
+                    worker._unblock.wait(timeout=30.0)
+
+            return _Ep()
+
+        def close(self) -> None:
+            self._unblock.set()
+
+    ds_multi = PacketDataset(
+        tmp_path,
+        profile,
+        config=ReplayConfig(width=2, height=2),
+        workers=2,
+        _resolved_clips=clips,
+        _worker_factory=lambda wid, d: _BlockingWorker(),
+    )
+    t0 = time.monotonic()
+    it = iter(ds_multi)
+    first = next(it)
+    assert first is not None
+    it.close()
+    elapsed = time.monotonic() - t0
+    assert elapsed < 2.0, f"early break took too long ({elapsed:.2f}s)"

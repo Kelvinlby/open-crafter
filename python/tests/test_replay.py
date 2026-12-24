@@ -213,6 +213,8 @@ class _MockWorkerPeer:
                     MSG_READY,
                     {"renderer": "llvmpipe (LLVM 19)", "graphics_backend": "OpenGL", "width": self.width, "height": self.height},
                 )
+        except (OSError, EOFError):
+            pass
         finally:
             conn.close()
 
@@ -557,3 +559,57 @@ def test_pure_python_profile_prep_and_worker_thread_defaults(tmp_path: Path):
     lp = worker._effective_render_threads({"kind": "cpu"})
     assert lp is not None and 2 <= lp <= 8
     assert worker._effective_render_threads({"kind": "integrated"}) is None
+
+
+def test_replay_partial_config_overlay_and_skip_on_stream_error(tmp_path: Path):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    cfg = ReplayConfig(width=8, height=6, fps=10.0, streams=("rgb", "optical_flow"))
+    clips = (
+        Clip(source=str(tmp_path / "a.mcrec"), name="a"),
+        Clip(source=str(tmp_path / "b.mcrec"), name="b"),
+    )
+
+    # 1. Partial dict overlay in ReplayWorker.replay preserves width/height/fps/streams from self.config
+    worker = _MockReplayWorker(profile, cfg, {"a": 2}, work_dir=tmp_path / "w-overlay")
+    with worker:
+        with worker.replay(clips[0], config={"max_seconds": 1.0}) as ep:
+            frames = list(ep)
+        assert len(frames) == 2
+        assert worker._peer is not None
+        sent_cfg = worker._peer.received_jobs[0]["config"]
+        assert (sent_cfg["width"], sent_cfg["height"], sent_cfg["fps"]) == (8, 6, 10.0)
+        assert sent_cfg["streams"] == ["rgb", "optical_flow"]
+        assert sent_cfg["maxSeconds"] == 1.0
+
+    # 2. Protocol error during replay() wraps into ReplayWorkerError so PacketDataset(on_error="skip") recovers
+    class _FlakyWorker(_MockReplayWorker):
+        def __init__(self, *args: Any, **kwargs: Any):
+            super().__init__(*args, **kwargs)
+            self._corrupted_once = False
+
+        def start(self) -> dict[str, Any]:
+            ready = super().start()
+            if not self._corrupted_once:
+                self._corrupted_once = True
+                assert self._conn is not None
+                orig_read = self._conn.read_message
+
+                def corrupt_once(timeout: float | None = None):
+                    raise TimeoutError("simulated worker hang")
+
+                self._conn.read_message = corrupt_once  # type: ignore[method-assign]
+                self._orig_read = orig_read
+            return ready
+
+    ds = PacketDataset(
+        tmp_path,
+        profile,
+        config=cfg,
+        workers=1,
+        on_error="skip",
+        _resolved_clips=clips,
+        _worker_factory=lambda wid, d: _FlakyWorker(profile, cfg, {"a": 2, "b": 3}, work_dir=d),
+    )
+    frames = list(ds)
+    assert [f.episode_id for f in frames] == ["b", "b", "b"]
