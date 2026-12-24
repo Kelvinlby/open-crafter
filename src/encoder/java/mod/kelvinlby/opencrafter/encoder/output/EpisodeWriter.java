@@ -30,7 +30,7 @@ import java.util.concurrent.Future;
  * ({@code optical_flow}, {@code scene_flow}, {@code depth}, {@code flow_occluded}),
  * {@code frames.jsonl.zst} (one line of metadata per frame, in frame order).
  */
-public final class EpisodeWriter implements AutoCloseable {
+public final class EpisodeWriter implements FrameSink {
 	private static final int QUEUE_FRAMES = 6;
 	private static final int ENCODE_THREADS = Math.clamp(Runtime.getRuntime().availableProcessors() / 4, 1, 4);
 	private static final int IN_FLIGHT_FRAMES = ENCODE_THREADS * 2;
@@ -66,6 +66,7 @@ public final class EpisodeWriter implements AutoCloseable {
 	}
 
 	/** A buffer for one frame of a stream, reused once written. */
+	@Override
 	public ByteBuffer borrow(String stream, int bytes) {
 		ArrayDeque<ByteBuffer> free = pool.computeIfAbsent(stream, s -> new ArrayDeque<>());
 		ByteBuffer buffer;
@@ -76,6 +77,11 @@ public final class EpisodeWriter implements AutoCloseable {
 			buffer = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN);
 		}
 		return buffer.clear();
+	}
+
+	@Override
+	public void submit(CapturedFrame frame) {
+		submit(new Frame(frame.index(), frame.streams(), frame.meta()));
 	}
 
 	/** Queues a frame; blocks while the writer is behind. */
@@ -89,6 +95,7 @@ public final class EpisodeWriter implements AutoCloseable {
 		}
 	}
 
+	@Override
 	public long written() {
 		return written;
 	}

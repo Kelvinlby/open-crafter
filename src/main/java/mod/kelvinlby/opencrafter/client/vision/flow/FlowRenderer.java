@@ -111,6 +111,11 @@ public final class FlowRenderer implements FlowStage, AutoCloseable {
 		guiRecorder.finishFrame(0, 0);
 	}
 
+	@Override
+	public void resetReference() {
+		previous.frameIndex = -1L;
+	}
+
 	/** Records the GUI element whose vertices {@code builder} is about to receive. */
 	public VertexConsumer wrapGuiVertices(GuiElementRenderState element, VertexConsumer builder) {
 		return guiRecorder.wrap(element, builder);

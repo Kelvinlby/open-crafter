@@ -54,6 +54,9 @@ public final class VisionCapture {
 
 	/** Start of {@code Minecraft.renderFrame}: decide whether this frame will be captured. */
 	public void onFrameStart() {
+		if (!settings.get().wantsFlow()) {
+			flow.resetReference();
+		}
 		request = decideCapture();
 		boolean capturing = request != null && request.settings().wantsSnapshots();
 		flow.onFrameStart(capturing, capturing && request.settings().wantsFlow());

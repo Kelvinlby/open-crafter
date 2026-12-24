@@ -28,6 +28,10 @@ Source = "https://github.com/Kelvinlby/open-crafter/tree/main/python"
 episodes = ["zstandard>=0.22"]
 # Side-by-side RGB / flow-arrow preview videos (python -m opencrafter.flowviz).
 flowviz = ["zstandard>=0.22", "opencv-python-headless>=4.8"]
+# Optional dataloader framework adapters for on-the-fly packet rendering (opencrafter.replay).
+torch = ["torch>=2.0"]
+tensorflow = ["tensorflow>=2.15"]
+hf = ["datasets>=2.18"]
 
 [tool.setuptools.packages.find]
 include = ["opencrafter*"]

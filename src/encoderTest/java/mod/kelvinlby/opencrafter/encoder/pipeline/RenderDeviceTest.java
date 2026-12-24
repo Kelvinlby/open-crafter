@@ -24,9 +24,18 @@ class RenderDeviceTest {
 	void selectsByKindOrPciRegardlessOfOrdering() {
 		for (var devices : List.of(List.of(AMD, NVIDIA), List.of(NVIDIA, AMD))) {
 			assertEquals(AMD, RenderDevice.select("integrated", devices));
+			assertEquals(AMD, RenderDevice.select("igpu", devices));
 			assertEquals(NVIDIA, RenderDevice.select("discrete", devices));
 			assertEquals(AMD, RenderDevice.select(AMD.pci(), devices));
+			assertEquals(AMD, RenderDevice.select("renderD129", devices));
+			assertEquals(NVIDIA, RenderDevice.select("/dev/dri/renderD128", devices));
+			assertEquals(NVIDIA, RenderDevice.select("cuda:0", devices));
+			assertEquals(AMD, RenderDevice.select("cpu-auto", devices));
 		}
+		assertEquals(AMD, RenderDevice.select("0", List.of(AMD, NVIDIA)));
+		assertEquals(NVIDIA, RenderDevice.select("gpu:1", List.of(AMD, NVIDIA)));
+		assertEquals("cpu", RenderDevice.select("cpu-auto", List.of(NVIDIA)).kind());
+		assertEquals("cpu", RenderDevice.select("cpu-auto", List.of()).kind());
 		assertThrows(IllegalArgumentException.class, () -> RenderDevice.select("integrated", List.of(NVIDIA)));
 	}
 

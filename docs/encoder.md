@@ -306,6 +306,50 @@ video: the RGB on the left, and on the right the same frames with the flow drawn
 arrows on a 24 px grid, coloured by direction (`pip install "opencrafter[flowviz]"`, and ffmpeg).
 With a `depth` stream a third panel shows it on a log scale (black: nothing rendered, grey: HUD).
 
+## Rendering on the fly (Python)
+
+When packet archives grow too large to pre-render everything to disk, `opencrafter.replay` streams
+raw frames directly from persistent headless worker clients over a local socket (`OCST` v1) — no
+video encoding, no `.ocs` compression and no episode files on disk.
+
+Generate the worker launch spec once with `./gradlew encoderWorkerLaunch` (automatically located in
+a source checkout, or pass `launch_spec=...` / `OPENCRAFTER_LAUNCH_SPEC`).
+
+```python
+from opencrafter.replay import FilterConfig, PacketDataset, PreprocessConfig, ReplayConfig
+
+dataset = PacketDataset(
+    packets="/mnt/Dataset/AnarchyMC/packets",
+    profile="run",
+    filter=FilterConfig(quality=True, cache_dir="~/.cache/opencrafter/anarchy", label=True),
+    config=ReplayConfig(
+        width=640, height=360, fps=20,
+        streams=("rgb", "optical_flow", "depth", "flow_occluded"),
+        preprocess=PreprocessConfig(enabled=True, rotation_merging=True, slot_pruning=True),
+    ),
+    window_size=16,
+    workers=2,
+)
+for batch in dataset.iter_batches(batch_size=4):
+    ...
+```
+
+Device selection (`gpu=`):
+
+- **Unspecified (`gpu=None`, default)**: CPU-only mode. On consumer CPUs with an accessible
+  integrated GPU (Intel/AMD iGPU), the iGPU is used automatically for faster rendering while
+  leaving discrete training GPUs untouched; otherwise (or if the iGPU fails to initialize) Mesa
+  software rendering (`llvmpipe` / Lavapipe) is used.
+- **Explicit GPU**: pass `"discrete"`, `"integrated"` / `"igpu"`, a PCI address (`"0000:01:00.0"`),
+  a render node (`"renderD128"` / `"/dev/dri/renderD128"`), a GPU index (`0`, `"gpu:0"`, `"cuda:0"`),
+  `"auto"`, or `"cpu"` / `"software"` for strict software CPU rendering. Call `list_render_devices()`
+  to inspect accessible devices.
+
+Dataloader adapters: `dataset.iter_batches(...)` (NumPy / JAX), `dataset.to_torch(...)` +
+`torch_collate` (PyTorch `DataLoader` with automatic `num_workers` and `torch.distributed` sharding),
+`dataset.to_tf_dataset(...)` (TensorFlow), `dataset.to_hf_dataset(...)` (HuggingFace), and
+`Episode.from_packets(...)` for single-recording streaming.
+
 ### `.ocs` array streams
 
 `"OCSTREAM1\n"`, u32 header length, header JSON (`width`, `height`, `channels`, `encoding`,

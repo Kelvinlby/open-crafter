@@ -13,6 +13,7 @@ import mod.kelvinlby.opencrafter.encoder.format.RecordingReader;
 import mod.kelvinlby.opencrafter.encoder.mixin.DeltaTrackerTimerAccessor;
 import mod.kelvinlby.opencrafter.encoder.mixin.MinecraftAccessor;
 import mod.kelvinlby.opencrafter.encoder.output.EpisodeWriter;
+import mod.kelvinlby.opencrafter.encoder.output.FrameSink;
 import mod.kelvinlby.opencrafter.encoder.pipeline.EncodeConfig;
 import mod.kelvinlby.opencrafter.encoder.pipeline.Job;
 import mod.kelvinlby.opencrafter.encoder.preprocess.LiveActionRaycast;
@@ -28,6 +29,7 @@ import net.minecraft.client.gui.screens.GenericMessageScreen;
 import net.minecraft.client.gui.screens.LevelLoadingScreen;
 import net.minecraft.client.gui.screens.ProgressScreen;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ClientHandshakePacketListenerImpl;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.LevelLoadTracker;
@@ -80,6 +82,7 @@ public final class ReplaySession {
 	private final EncodeConfig config;
 	private final Minecraft minecraft;
 	private final VirtualClock clock;
+	private final @Nullable StreamDaemon daemon;
 	private final RecordFeed feed;
 	private final McrecHeader header;
 	private final ReplayConnection connection;
@@ -91,7 +94,7 @@ public final class ReplaySession {
 	private final ReplayStats stats = new ReplayStats();
 	private final C2SDecoder decoder = new C2SDecoder();
 	private long c2sDecodeErrors;
-	private @Nullable EpisodeWriter writer;
+	private @Nullable FrameSink sink;
 	private Stage stage = Stage.LOADING;
 	private long replayMicros;
 	private long elapsedNanos;
@@ -106,11 +109,12 @@ public final class ReplaySession {
 
 	private enum Stage { LOADING, PLAYING, DRAINING, FINISHED }
 
-	private ReplaySession(Job job, Minecraft minecraft, VirtualClock clock) throws IOException {
+	private ReplaySession(Job job, Minecraft minecraft, VirtualClock clock, @Nullable StreamDaemon daemon) throws IOException {
 		this.job = job;
 		this.config = job.config();
 		this.minecraft = minecraft;
 		this.clock = clock;
+		this.daemon = daemon;
 		Recording recording = Recording.open(job.recordingPath());
 		PreprocessPlan preprocessPlan = PreprocessPlan.analyze(recording, config.preprocess);
 		int tickEndId = C2SDecoder.playId(ServerboundClientTickEndPacket.INSTANCE);
@@ -125,9 +129,19 @@ public final class ReplaySession {
 	}
 
 	static void start(Job job, Minecraft minecraft, VirtualClock clock) throws IOException {
-		ReplaySession session = new ReplaySession(job, minecraft, clock);
+		ReplaySession session = new ReplaySession(job, minecraft, clock, null);
 		current = session;
 		session.connect();
+	}
+
+	static void startStreaming(Job job, Minecraft minecraft, VirtualClock clock, StreamDaemon daemon) throws IOException {
+		ReplaySession session = new ReplaySession(job, minecraft, clock, daemon);
+		current = session;
+		session.connect();
+	}
+
+	boolean isStreaming() {
+		return daemon != null;
 	}
 
 	static @Nullable ReplaySession current() {
@@ -145,6 +159,15 @@ public final class ReplaySession {
 	/** Start of each game loop iteration, before ticks and rendering. */
 	void onLoopStart() {
 		capturingThisLoop = false;
+		if (daemon != null && daemon.isCancelRequested()) {
+			if (stage == Stage.LOADING) {
+				finishCancelledLoading();
+				return;
+			}
+			if (stage == Stage.PLAYING) {
+				beginDraining();
+			}
+		}
 		switch (stage) {
 			case LOADING -> pumpLoading();
 			case PLAYING -> stepPlaying();
@@ -350,8 +373,17 @@ public final class ReplaySession {
 		replayMicros = loaded;
 		skipFrames = (long) (config.startSeconds * config.fps);
 		captureFrames = config.maxSeconds > 0 ? (long) Math.ceil(config.maxSeconds * config.fps) : Long.MAX_VALUE;
-		writer = EncoderCapture.openEpisode(job);
-		EncoderFrames.INSTANCE.attach(writer);
+		if (daemon != null) {
+			try {
+				daemon.sendEpisodeStart(job, header);
+			} catch (IOException e) {
+				throw new ReplayException("Could not write episode start to stream", e);
+			}
+			sink = daemon.openSink(false);
+		} else {
+			sink = EncoderCapture.openEpisode(job);
+		}
+		EncoderFrames.INSTANCE.attach(sink);
 		EncoderCapture.configureVision(config.streams);
 		stage = Stage.PLAYING;
 		stats.onPlayingStarted(loaded);
@@ -422,9 +454,16 @@ public final class ReplaySession {
 
 	private void finish() {
 		stage = Stage.FINISHED;
+		EncoderFrames.INSTANCE.setCapturing(false);
+		EncoderFrames.INSTANCE.attach(null);
+		if (daemon != null) {
+			finishStreaming();
+			return;
+		}
 		try {
-			EpisodeWriter episode = writer;
-			if (episode != null) {
+			FrameSink active = sink;
+			sink = null;
+			if (active instanceof EpisodeWriter episode) {
 				episode.close();
 				if (episode.written() == 0) {
 					throw new IOException("No frames in the requested capture interval");
@@ -443,6 +482,105 @@ public final class ReplaySession {
 		EncoderLog.LOGGER.info("Episode {} done: {} frames", job.name(), stats.framesCaptured());
 		current = null;
 		minecraft.stop();
+	}
+
+	private void finishStreaming() {
+		StreamDaemon stream = daemon;
+		if (stream == null) {
+			return;
+		}
+		boolean cancelled = stream.isCancelRequested() || (sink != null && sink.cancelled());
+		long written = 0;
+		try {
+			FrameSink active = sink;
+			sink = null;
+			stream.clearActiveSink();
+			if (active != null) {
+				active.close();
+				written = active.written();
+			}
+			feed.close();
+			if (!cancelled) {
+				if (written == 0) {
+					throw new IOException("No frames in the requested capture interval");
+				}
+				if (written != stats.framesCaptured()) {
+					throw new IOException("Streamed " + written + " of " + stats.framesCaptured() + " frames");
+				}
+			}
+			Map<String, Long> preprocessStats = preprocessor.stats(actions.inventoryAutoClosed(), motion.teleportsSnapped(), actions.abandonedDigsAborted());
+			stream.sendEpisodeEnd(job, written, cancelled, stats, preprocessStats, connection.decodeErrors(), c2sDecodeErrors, feed.gaps(), feed.warnings());
+			EncoderLog.LOGGER.info("Streamed {} done: {} frames (cancelled={})", job.name(), written, cancelled);
+		} catch (IOException e) {
+			stream.sendJobError(job.name(), e, false);
+		} finally {
+			leaveStreamingWorld(stream);
+		}
+	}
+
+	private void finishCancelledLoading() {
+		StreamDaemon stream = daemon;
+		stage = Stage.FINISHED;
+		EncoderFrames.INSTANCE.setCapturing(false);
+		EncoderFrames.INSTANCE.attach(null);
+		if (stream == null) {
+			return;
+		}
+		try {
+			feed.close();
+			Map<String, Long> preprocessStats = preprocessor.stats(actions.inventoryAutoClosed(), motion.teleportsSnapped(), actions.abandonedDigsAborted());
+			stream.sendEpisodeEnd(job, 0, true, stats, preprocessStats, connection.decodeErrors(), c2sDecodeErrors, feed.gaps(), feed.warnings());
+		} catch (IOException e) {
+			EncoderLog.LOGGER.warn("Error while cancelling loading for {}", job.name(), e);
+		} finally {
+			leaveStreamingWorld(stream);
+		}
+	}
+
+	void abortWithError(Throwable error) {
+		StreamDaemon stream = daemon;
+		stage = Stage.FINISHED;
+		EncoderFrames.INSTANCE.setCapturing(false);
+		EncoderFrames.INSTANCE.attach(null);
+		try {
+			EncoderCapture.configureVision(List.of());
+		} catch (RuntimeException ignored) {
+		}
+		FrameSink active = sink;
+		sink = null;
+		if (stream != null) {
+			stream.clearActiveSink();
+		}
+		if (active != null) {
+			try {
+				active.close();
+			} catch (IOException ignored) {
+			}
+		}
+		try {
+			feed.close();
+		} catch (IOException ignored) {
+		}
+		EncoderLog.LOGGER.warn("Streamed replay {} failed: {}", job.name(), error.getMessage(), error);
+		if (stream != null) {
+			stream.sendJobError(job.name(), error, false);
+			leaveStreamingWorld(stream);
+		} else {
+			current = null;
+			minecraft.stop();
+		}
+	}
+
+	private void leaveStreamingWorld(StreamDaemon stream) {
+		stream.clearCancel();
+		clock.unfreeze();
+		current = null;
+		if (stream.shouldShutdown()) {
+			stream.close();
+			minecraft.stop();
+		} else {
+			minecraft.disconnect(new TitleScreen(), false);
+		}
 	}
 
 	// ---- helpers ---------------------------------------------------------------------------------

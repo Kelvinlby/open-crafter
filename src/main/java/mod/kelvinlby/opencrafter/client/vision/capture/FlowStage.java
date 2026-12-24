@@ -30,4 +30,8 @@ public interface FlowStage {
 
 	/** The armed frame was not captured after all: discard its snapshots, keep the old reference. */
 	void onFrameDropped();
+
+	/** Clears the stored reference frame so the next capture starts fresh with zero flow. */
+	default void resetReference() {
+	}
 }

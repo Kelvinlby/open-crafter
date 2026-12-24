@@ -3,7 +3,7 @@ package mod.kelvinlby.opencrafter.encoder.client;
 import mod.kelvinlby.opencrafter.api.frame.FramePublisher;
 import mod.kelvinlby.opencrafter.api.frame.FrameSlot;
 import mod.kelvinlby.opencrafter.api.frame.StreamSpec;
-import mod.kelvinlby.opencrafter.encoder.output.EpisodeWriter;
+import mod.kelvinlby.opencrafter.encoder.output.FrameSink;
 import org.jspecify.annotations.Nullable;
 
 import java.nio.ByteBuffer;
@@ -13,19 +13,20 @@ import java.util.Map;
 
 /**
  * Receives the vision sensor's frames in-process (open-crafter entrypoint {@code open-crafter:frames})
- * and hands them to the episode writer. Lossless: the sensor waits rather than drop a frame.
+ * and hands them to the active {@link FrameSink} (disk writer or live stream). Lossless: the sensor
+ * waits rather than drop a frame.
  */
 public final class EncoderFrames implements FramePublisher {
 	public static final EncoderFrames INSTANCE = new EncoderFrames();
 
-	private volatile @Nullable EpisodeWriter writer;
+	private volatile @Nullable FrameSink sink;
 	private volatile boolean capturing;
 
 	private EncoderFrames() {
 	}
 
-	void attach(EpisodeWriter episode) {
-		writer = episode;
+	void attach(@Nullable FrameSink frameSink) {
+		sink = frameSink;
 	}
 
 	/** Whether the frame about to render is captured (settling frames and loading screens are not). */
@@ -35,7 +36,8 @@ public final class EncoderFrames implements FramePublisher {
 
 	@Override
 	public boolean hasReaders() {
-		return capturing && writer != null;
+		FrameSink active = sink;
+		return capturing && active != null && !active.cancelled();
 	}
 
 	@Override
@@ -45,22 +47,24 @@ public final class EncoderFrames implements FramePublisher {
 
 	@Override
 	public FrameSlot acquire(List<StreamSpec> streams) {
-		EpisodeWriter episode = writer;
-		if (episode == null) {
-			throw new IllegalStateException("No episode to write frames to");
+		FrameSink active = sink;
+		if (active == null) {
+			throw new IllegalStateException("No frame sink attached");
 		}
-		return new Slot(episode, streams);
+		return new Slot(active, List.copyOf(streams));
 	}
 
 	private static final class Slot implements FrameSlot {
-		private final EpisodeWriter episode;
+		private final FrameSink sink;
+		private final List<StreamSpec> specs;
 		private final Map<String, ByteBuffer> streams = new LinkedHashMap<>();
 		private Map<String, Object> meta = Map.of();
 
-		Slot(EpisodeWriter episode, List<StreamSpec> specs) {
-			this.episode = episode;
+		Slot(FrameSink sink, List<StreamSpec> specs) {
+			this.sink = sink;
+			this.specs = specs;
 			for (StreamSpec spec : specs) {
-				streams.put(spec.name(), episode.borrow(spec.name(), Math.toIntExact(spec.byteSize())));
+				streams.put(spec.name(), sink.borrow(spec.name(), Math.toIntExact(spec.byteSize())));
 			}
 		}
 
@@ -80,7 +84,7 @@ public final class EncoderFrames implements FramePublisher {
 
 		@Override
 		public void commit(long frameIndex, long captureNanos) {
-			episode.submit(new EpisodeWriter.Frame(frameIndex, streams, meta));
+			sink.submit(new FrameSink.CapturedFrame(frameIndex, captureNanos, specs, streams, meta));
 		}
 
 		@Override

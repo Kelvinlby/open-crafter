@@ -55,7 +55,7 @@ final class EpisodeSummary {
 		Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
 	}
 
-	private static JsonObject recordingInfo(McrecHeader header) {
+	static JsonObject recordingInfo(McrecHeader header) {
 		JsonObject info = new JsonObject();
 		for (String key : new String[]{"playerName", "playerUuid", "minecraftVersion", "serverBrand", "sessionId", "sessionStartEpochMillis",
 			"recordingId", "connectionId", "startReason", "translatedFrom"}) {

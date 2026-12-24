@@ -87,6 +87,11 @@ public final class ReplayHooks {
 	}
 
 	static void fail(Throwable error) {
+		ReplaySession session = ReplaySession.current();
+		if (session != null && session.isStreaming() && !(error instanceof Error)) {
+			session.abortWithError(error);
+			return;
+		}
 		EncoderLog.LOGGER.error("Replay failed", error);
 		Runtime.getRuntime().halt(FAILURE_EXIT_CODE);
 	}

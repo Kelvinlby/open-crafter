@@ -29,7 +29,7 @@ import io
 import json
 import struct
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 import numpy as np
 
@@ -133,6 +133,42 @@ class Episode:
     @property
     def video(self) -> Path:
         return self.path / self.info["config"]["rgb"]["file"]
+
+    @classmethod
+    def from_packets(
+        cls,
+        recording: str | Path,
+        profile: str | Path,
+        *,
+        config: Any = None,
+        gpu: str | int | None = None,
+        preprocess: Any = None,
+        max_frames: int | None = None,
+        launch_spec: str | Path | None = None,
+        project_dir: str | Path | None = None,
+        work_dir: str | Path | None = None,
+        translation_cache_dir: str | Path | None = None,
+    ):
+        """Renders a packet recording on the fly (default CPU, using an accessible iGPU if present)
+        and returns a ``RenderedEpisode``.
+
+        Use as a context manager (``with Episode.from_packets(...) as ep:``) so the headless worker
+        exits cleanly once iteration finishes or stops early. For multi-recording datasets, filtering
+        and dataloaders, use ``opencrafter.replay.PacketDataset``.
+        """
+        from .replay.worker import ReplayWorker
+
+        worker = ReplayWorker(
+            profile,
+            config,
+            gpu=gpu,
+            preprocess=preprocess,
+            launch_spec=launch_spec,
+            project_dir=project_dir,
+            work_dir=work_dir,
+            translation_cache_dir=translation_cache_dir,
+        )
+        return worker.replay(recording, max_frames=max_frames, owns_worker=True)
 
     def rgb_frames(self) -> Iterator[np.ndarray]:
         """Decodes the video with ffmpeg: (H, W, 3) uint8 frames, in frame order.

@@ -18,20 +18,97 @@ public record RenderDevice(String kind, String pci, String vendor, String node) 
 	private static final String INTEL = "0x8086";
 
 	public static RenderDevice resolve(String request) throws IOException {
-		String id = request.toLowerCase(Locale.ROOT);
+		String id = normalizeRequest(request);
 		if (id.equals("auto") || id.equals("cpu")) {
 			return new RenderDevice(id, "", "", "");
 		}
-		return select(id, devices());
+		List<RenderDevice> found = devices();
+		if (id.equals("cpu-auto")) {
+			return selectCpuAuto(found);
+		}
+		return select(id, found);
+	}
+
+	/**
+	 * Lists accessible Linux DRM render devices (empty if {@code /sys/class/drm} is unavailable).
+	 */
+	public static List<RenderDevice> available() throws IOException {
+		return devices();
+	}
+
+	/**
+	 * CPU-only default: uses an accessible integrated GPU on consumer CPUs when present (never
+	 * touching discrete GPUs), falling back to Mesa software rendering otherwise.
+	 */
+	static RenderDevice selectCpuAuto(List<RenderDevice> devices) {
+		return devices.stream().filter(d -> d.kind.equals("integrated")).findFirst()
+			.orElseGet(() -> new RenderDevice("cpu", "", "", ""));
+	}
+
+	private static String normalizeRequest(String request) {
+		String id = request == null ? "cpu-auto" : request.trim().toLowerCase(Locale.ROOT);
+		if (id.isEmpty() || id.equals("cpu_auto") || id.equals("cpu-igpu")) {
+			return "cpu-auto";
+		}
+		if (id.equals("software")) {
+			return "cpu";
+		}
+		if (id.equals("igpu")) {
+			return "integrated";
+		}
+		if (id.startsWith("/dev/dri/")) {
+			return id.substring("/dev/dri/".length());
+		}
+		return id;
 	}
 
 	static RenderDevice select(String id, List<RenderDevice> devices) {
-		return devices.stream().filter(d -> d.pci.equals(id) || !d.kind.equals("unknown") && d.kind.equals(id)).findFirst()
-			.orElseThrow(() -> new IllegalArgumentException("No GPU matching " + id + ". Use auto, cpu, discrete, integrated or a PCI address. Found " + devices));
+		String normalized = normalizeRequest(id);
+		if (normalized.equals("cpu-auto")) {
+			return selectCpuAuto(devices);
+		}
+		if (normalized.startsWith("cuda:")) {
+			int idx = parseIndex(normalized.substring("cuda:".length()), id);
+			List<RenderDevice> nvidia = devices.stream().filter(d -> d.vendor.equals(NVIDIA)).toList();
+			if (idx < nvidia.size()) {
+				return nvidia.get(idx);
+			}
+			throw new IllegalArgumentException("No NVIDIA GPU at index " + idx + ". Found " + nvidia);
+		}
+		if (normalized.startsWith("gpu:") || normalized.matches("[0-9]+")) {
+			String digits = normalized.startsWith("gpu:") ? normalized.substring("gpu:".length()) : normalized;
+			int idx = parseIndex(digits, id);
+			if (idx < devices.size()) {
+				return devices.get(idx);
+			}
+			throw new IllegalArgumentException("No GPU at index " + idx + ". Found " + devices);
+		}
+		return devices.stream()
+			.filter(d -> d.pci.equals(normalized)
+				|| d.node.toLowerCase(Locale.ROOT).equals(normalized)
+				|| !d.kind.equals("unknown") && d.kind.equals(normalized))
+			.findFirst()
+			.orElseThrow(() -> new IllegalArgumentException(
+				"No GPU matching " + id + ". Use cpu-auto, cpu, discrete, integrated, a render node, GPU index or PCI address. Found " + devices));
+	}
+
+	private static int parseIndex(String digits, String original) {
+		try {
+			int idx = Integer.parseInt(digits);
+			if (idx < 0) {
+				throw new IllegalArgumentException("GPU index must be non-negative: " + original);
+			}
+			return idx;
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException("Invalid GPU index: " + original, e);
+		}
 	}
 
 	private static List<RenderDevice> devices() throws IOException {
 		List<RenderDevice> devices = new ArrayList<>();
+		if (!Files.isDirectory(DRM)) {
+			return devices;
+		}
 		try (Stream<Path> paths = Files.list(DRM)) {
 			for (Path render : paths.filter(p -> p.getFileName().toString().startsWith("renderD")).sorted().toList()) {
 				String node = render.getFileName().toString();

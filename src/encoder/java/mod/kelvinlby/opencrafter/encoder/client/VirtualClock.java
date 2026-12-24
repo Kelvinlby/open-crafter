@@ -34,6 +34,14 @@ final class VirtualClock {
 		}
 	}
 
+	/** Resumes real time monotonically from the frozen instant (for idle time between streamed jobs). */
+	void unfreeze() {
+		if (stepped) {
+			offset = frozenNanos - System.nanoTime();
+			stepped = false;
+		}
+	}
+
 	void advance(long nanos) {
 		frozenNanos += nanos;
 	}

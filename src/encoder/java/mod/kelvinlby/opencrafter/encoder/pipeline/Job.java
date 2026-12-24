@@ -23,9 +23,17 @@ public record Job(String name, String recording, String source, String output, E
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 	/** System property naming the job file of a worker client. */
 	public static final String PROPERTY = "opencrafter.encoder.job";
+	/** System property naming a streaming daemon socket ({@code unix:<path>} or {@code tcp:<host>:<port>}). */
+	public static final String STREAM_PROPERTY = "opencrafter.encoder.stream";
+	/** Optional JSON config file providing initial worker window/device settings in streaming mode. */
+	public static final String STREAM_CONFIG_PROPERTY = "opencrafter.encoder.streamConfig";
 
 	public static Job read(Path file) throws IOException {
-		return GSON.fromJson(Files.readString(file), Job.class);
+		return fromJson(Files.readString(file));
+	}
+
+	public static Job fromJson(String json) {
+		return GSON.fromJson(json, Job.class);
 	}
 
 	public void write(Path file) throws IOException {
