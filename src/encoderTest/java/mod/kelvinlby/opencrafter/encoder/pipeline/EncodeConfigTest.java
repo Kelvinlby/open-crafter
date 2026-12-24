@@ -22,6 +22,13 @@ class EncodeConfigTest {
 		assertEquals(16.0, config.opticalFlow.q16Scale);
 		assertEquals("f32", config.depth.precision);
 		assertEquals(3, config.depth.zstdLevel);
+		assertTrue(config.useProfileMainHand);
+	}
+
+	@Test
+	void useProfileMainHandCanBeDisabled() {
+		EncodeConfig config = EncodeConfig.fromJson("{\"useProfileMainHand\": false}").validated();
+		assertFalse(config.useProfileMainHand);
 	}
 
 	@Test

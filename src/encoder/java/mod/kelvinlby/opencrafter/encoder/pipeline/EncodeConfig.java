@@ -53,6 +53,8 @@ public final class EncodeConfig {
 	public int s2cDelayMillis = -1;
 	/** Let the recorded server push its resource packs (downloads them). */
 	public boolean serverResourcePacks = false;
+	/** Keep the replayed player's main hand equal to this client profile's {@code mainHand} setting instead of the recorded player's. */
+	public boolean useProfileMainHand = true;
 	/** Replay preprocessing options (cleaning client/bot quirks before rendering and labeling). */
 	public Preprocess preprocess = new Preprocess();
 

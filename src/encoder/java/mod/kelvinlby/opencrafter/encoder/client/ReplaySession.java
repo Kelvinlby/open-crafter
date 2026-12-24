@@ -44,6 +44,7 @@ import net.minecraft.network.protocol.login.ClientboundLoginFinishedPacket;
 import net.minecraft.network.protocol.login.LoginProtocols;
 import net.minecraft.util.Util;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
@@ -160,6 +161,7 @@ public final class ReplaySession {
 		if (stage != Stage.PLAYING || player == null) {
 			return;
 		}
+		enforceProfileMainHand(player);
 		if (player != lastPlayer) {
 			motion.reset();
 			actions.reset();
@@ -293,6 +295,7 @@ public final class ReplaySession {
 	/** Right before a frame renders. */
 	void beforeRender() {
 		if (stage == Stage.PLAYING && minecraft.player != null) {
+			enforceProfileMainHand(minecraft.player);
 			motion.beforeFrame(minecraft.player, minecraft.getDeltaTracker().getGameTimeDeltaPartialTick(false));
 		}
 	}
@@ -477,6 +480,17 @@ public final class ReplaySession {
 			connection.receive(syntheticLoginFinished());
 		}
 		connection.receive(rec.data());
+		enforceProfileMainHand(minecraft.player);
+	}
+
+	private void enforceProfileMainHand(@Nullable LocalPlayer player) {
+		if (!config.useProfileMainHand || player == null) {
+			return;
+		}
+		HumanoidArm desired = minecraft.options.mainHand().get();
+		if (player.getMainArm() != desired) {
+			player.setMainArm(desired);
+		}
 	}
 
 	private @Nullable ConnectionProtocol listenerProtocol() {

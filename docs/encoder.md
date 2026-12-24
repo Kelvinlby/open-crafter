@@ -204,6 +204,7 @@ Any key left out keeps its default.
   "startSeconds": 0, "maxSeconds": 0,
   "s2cDelayMillis": -1,
   "serverResourcePacks": false,
+  "useProfileMainHand": true,
   "preprocess": {
     "enabled": true,
     "slotPruning": true,
@@ -235,6 +236,7 @@ Any key left out keeps its default.
 | `startSeconds`, `maxSeconds` | skip / limit captured recording time (0 = all) |
 | `s2cDelayMillis` | how long server packets take to reach the replayed client; -1 = the recording's ping |
 | `serverResourcePacks` | let the recorded server push resource packs (downloads them) |
+| `useProfileMainHand` | keep the replayed player's main hand locked to this profile's `options.txt` `mainHand` setting instead of the recorded player's (`true` by default) |
 | `preprocess` | replay preprocessing toggles (`enabled` master switch plus per-pass `slotPruning`, `rotationMerging`, `offhandAirplace`, `silentSwapExpansion`, `outOfWorldDigs`, `autoCloseInventory`, `snapTeleports`, all `true` by default) |
 
 **Choosing the RGB format.** Minecraft's pixel-art textures carry much of their detail in colour:
