@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import queue
 import random
 import shutil
@@ -94,8 +95,8 @@ class PacketDataset:
         shuffle: bool = False,
         seed: int = 0,
         epoch: int = 0,
-        workers: int = 1,
-        prefetch_size: int = 8,
+        workers: int | None = None,
+        prefetch_size: int | None = None,
         on_error: Literal["skip", "raise"] = "skip",
         launch_spec: str | Path | LaunchSpec | None = None,
         project_dir: str | Path | None = None,
@@ -116,8 +117,10 @@ class PacketDataset:
             raise ValueError("window_stride must be >= 1")
         if max_frames_per_clip is not None and max_frames_per_clip < 1:
             raise ValueError("max_frames_per_clip must be >= 1")
-        if workers < 1:
+        if workers is not None and workers < 1:
             raise ValueError("workers must be >= 1")
+        if prefetch_size is not None and prefetch_size < 1:
+            raise ValueError("prefetch_size must be >= 1")
         if on_error not in ("skip", "raise"):
             raise ValueError("on_error must be 'skip' or 'raise'")
 
@@ -133,7 +136,7 @@ class PacketDataset:
         self.seed = seed
         self.epoch = epoch
         self.workers = workers
-        self.prefetch_size = max(1, prefetch_size)
+        self.prefetch_size = prefetch_size
         self.on_error = on_error
         self.launch_spec = launch_spec
         self.project_dir = Path(project_dir).expanduser().resolve() if project_dir is not None else None
@@ -234,10 +237,12 @@ class PacketDataset:
         clips = self._ordered_clips()
         if not clips:
             return
-        if self.workers == 1:
-            yield from self._iter_single_worker(clips, worker_id=0)
+        runtime = self._shared_runtime()
+        effective_workers = self._resolve_worker_count(runtime, len(clips))
+        if effective_workers == 1:
+            yield from self._iter_single_worker(clips, worker_id=0, runtime=runtime, pool_workers=1)
         else:
-            yield from self._iter_multi_worker(clips)
+            yield from self._iter_multi_worker(clips, effective_workers=effective_workers, runtime=runtime)
 
     def iter_batches(self, batch_size: int, *, drop_last: bool = False) -> Iterator[dict[str, Any]]:
         """Yields collated NumPy batches ``(B, ...)`` suitable for JAX, Flax or custom loops."""
@@ -328,7 +333,32 @@ class PacketDataset:
         offset = rng.randint(0, span_us - target_us)
         return clip.sliced(clip.start_micros + offset, clip.start_micros + offset + target_us)
 
-    def _make_worker(self, worker_id: int) -> ReplayWorker:
+    def _shared_runtime(self) -> JavaRuntime | None:
+        if self._worker_factory is not None:
+            return None
+        spec = resolve_launch_spec(self.launch_spec, self.project_dir)
+        self.launch_spec = spec
+        runtime = JavaRuntime(spec)
+        # Resolve the target device once so all workers share the cached env & dataVersion.
+        runtime.resolve_device(self.config.effective_gpu_request)
+        return runtime
+
+    def _resolve_worker_count(self, runtime: JavaRuntime | None, clip_count: int) -> int:
+        if self.workers is not None:
+            return min(self.workers, clip_count)
+        if runtime is None:
+            return 1
+        device = runtime.resolve_device(self.config.effective_gpu_request)
+        auto = _default_worker_count(device.get("kind", "cpu"))
+        return min(auto, clip_count)
+
+    def _make_worker(
+        self,
+        worker_id: int,
+        *,
+        runtime: JavaRuntime | None = None,
+        pool_workers: int = 1,
+    ) -> ReplayWorker:
         slot_dir = None if self.work_dir is None else self.work_dir / f"worker-{worker_id}"
         if self._worker_factory is not None:
             return self._worker_factory(worker_id, slot_dir or Path(tempfile.mkdtemp(prefix=f"opencrafter-w{worker_id}-")))
@@ -341,6 +371,8 @@ class PacketDataset:
             translation_cache_dir=self.translation_cache_dir,
             startup_timeout=self.startup_timeout,
             frame_timeout=self.frame_timeout,
+            pool_workers=pool_workers,
+            _runtime=runtime,
         )
 
     def _iter_single_worker(
@@ -348,11 +380,13 @@ class PacketDataset:
         clips: Sequence[Clip],
         *,
         worker_id: int,
+        runtime: JavaRuntime | None = None,
+        pool_workers: int = 1,
         stop_event: threading.Event | None = None,
     ) -> Iterator[Any]:
         rng = random.Random(self.seed + self.epoch * 1_000_003 + worker_id * 97)
         frame_filter = self.filter.frame_filter if self.filter is not None else None
-        worker = self._make_worker(worker_id)
+        worker = self._make_worker(worker_id, runtime=runtime, pool_workers=pool_workers)
         try:
             for clip in clips:
                 if stop_event is not None and stop_event.is_set():
@@ -420,15 +454,28 @@ class PacketDataset:
             return self.transform(sample)
         return sample
 
-    def _iter_multi_worker(self, clips: Sequence[Clip]) -> Iterator[Any]:
-        num_workers = min(self.workers, len(clips))
-        out_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=self.prefetch_size)
+    def _iter_multi_worker(
+        self,
+        clips: Sequence[Clip],
+        *,
+        effective_workers: int,
+        runtime: JavaRuntime | None,
+    ) -> Iterator[Any]:
+        num_workers = min(effective_workers, len(clips))
+        queue_size = self.prefetch_size if self.prefetch_size is not None else max(16, num_workers * 4)
+        out_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=queue_size)
         stop_event = threading.Event()
         threads: list[threading.Thread] = []
 
         def run_worker(wid: int, shard_clips: list[Clip]) -> None:
             try:
-                for sample in self._iter_single_worker(shard_clips, worker_id=wid, stop_event=stop_event):
+                for sample in self._iter_single_worker(
+                    shard_clips,
+                    worker_id=wid,
+                    runtime=runtime,
+                    pool_workers=num_workers,
+                    stop_event=stop_event,
+                ):
                     while not stop_event.is_set():
                         try:
                             out_queue.put(("item", sample), timeout=0.1)
@@ -473,6 +520,30 @@ class PacketDataset:
                         out_queue.get_nowait()
                     except queue.Empty:
                         t.join(timeout=0.05)
+
+
+def _available_ram_gib() -> float:
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / (1024 * 1024)
+    except OSError:
+        pass
+    return 64.0
+
+
+def _default_worker_count(device_kind: str) -> int:
+    cpus = os.cpu_count() or 4
+    ram_cap = max(1, int(_available_ram_gib() // 3.5))
+    if device_kind == "cpu":
+        # Empirically optimal on 32t Ryzen 9 9950X: cpus//4 workers x 4 llvmpipe threads matches
+        # 16-worker sustained throughput (~50 fps with flow) at 42% faster startup and half the RAM.
+        return max(1, min(12, cpus // 4, ram_cap))
+    if device_kind == "integrated":
+        # Consumer iGPUs (e.g. Ryzen Raphael RDNA2) saturate at 2-3 workers (~75-78 fps with flow).
+        return max(1, min(3, cpus // 4, ram_cap))
+    return max(1, min(8, cpus // 3, ram_cap))
 
 
 def _build_window(frames: list[RenderedFrame]) -> FrameWindow:

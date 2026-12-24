@@ -27,8 +27,13 @@ abstract class MinecraftReplayMixin {
 		}
 	}
 
-	@Inject(method = "renderFrame", at = @At("HEAD"))
+	@Inject(method = "renderFrame", at = @At("HEAD"), cancellable = true)
 	private void openCrafterEncoder$beforeRender(boolean advanceGameTime, CallbackInfo ci) {
+		if (ReplayHooks.skipRender()) {
+			ReplayHooks.afterRender();
+			ci.cancel();
+			return;
+		}
 		ReplayHooks.beforeRender();
 	}
 

@@ -73,6 +73,9 @@ public final class ReplaySession {
 	private static final long TICK_MICROS = 50_000;
 	/** A recorded tick counts for the replay tick it ends closest to. */
 	private static final long TICK_TOLERANCE_MICROS = TICK_MICROS / 2;
+	/** Warm up normal rendering this far before capture begins so chunks and shaders settle cleanly. */
+	private static final long SEEK_RENDER_LEAD_MICROS = 250_000;
+	private static final long SEEK_RENDER_LEAD_FRAMES = 4;
 	private static final int DRAIN_FRAMES = 240;
 	private static final long PROGRESS_FRAMES = 1200;
 
@@ -102,6 +105,7 @@ public final class ReplaySession {
 	private long skipFrames;
 	private long captureFrames;
 	private boolean capturingThisLoop;
+	private boolean skipRenderThisLoop;
 	private boolean frameDue;
 	private int settleRenders;
 	private int drainFrames;
@@ -159,6 +163,7 @@ public final class ReplaySession {
 	/** Start of each game loop iteration, before ticks and rendering. */
 	void onLoopStart() {
 		capturingThisLoop = false;
+		skipRenderThisLoop = false;
 		if (daemon != null && daemon.isCancelRequested()) {
 			if (stage == Stage.LOADING) {
 				finishCancelledLoading();
@@ -315,6 +320,11 @@ public final class ReplaySession {
 		return delta;
 	}
 
+	/** True during far pre-roll seeking when world ticks must advance but 3D rendering can be skipped. */
+	boolean skipRender() {
+		return skipRenderThisLoop;
+	}
+
 	/** Right before a frame renders. */
 	void beforeRender() {
 		if (stage == Stage.PLAYING && minecraft.player != null) {
@@ -407,12 +417,24 @@ public final class ReplaySession {
 			return;
 		}
 		advanceFrame();
+		boolean selected = selectedFrame();
+		if (!selected) {
+			skipRenderThisLoop = isFarBeforeCapture();
+			return;
+		}
 		boolean meshesPending = connection.takeSectionsTouched() || !settler.allSectionsMeshed(minecraft);
 		if (config.chunkSettleFrames > 0 && meshesPending) {
 			frameDue = true;
 		} else {
-			capturingThisLoop = selectedFrame();
+			capturingThisLoop = true;
 		}
+	}
+
+	private boolean isFarBeforeCapture() {
+		if (skipFrames > 0 && frameNumber + SEEK_RENDER_LEAD_FRAMES <= skipFrames) {
+			return true;
+		}
+		return job.clip() != null && replayMicros + SEEK_RENDER_LEAD_MICROS < job.clip().startMicros();
 	}
 
 	private boolean selectedFrame() {

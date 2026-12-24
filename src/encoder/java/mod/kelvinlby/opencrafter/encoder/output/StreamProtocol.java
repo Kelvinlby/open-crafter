@@ -139,6 +139,10 @@ public final class StreamProtocol {
 	 * (boolean) so Python views it directly as {@code bool}.
 	 */
 	public static void writeFrame(ByteChannel out, FrameSink.CapturedFrame frame, boolean rgbAlpha, byte[] scratch) throws IOException {
+		writeFrame(out, frame, rgbAlpha, scratch, new byte[Math.max(3, (scratch.length / 4) * 3)]);
+	}
+
+	public static void writeFrame(ByteChannel out, FrameSink.CapturedFrame frame, boolean rgbAlpha, byte[] scratch, byte[] rgbScratch) throws IOException {
 		byte[] metaBytes = GSON.toJson(frame.meta()).getBytes(StandardCharsets.UTF_8);
 		List<StreamSpec> specs = frame.specs();
 
@@ -202,7 +206,7 @@ public final class StreamProtocol {
 			view.rewind();
 			boolean stripAlpha = !rgbAlpha && spec.name().equals("rgb") && spec.channels() == 4;
 			if (stripAlpha) {
-				writeRgbaAsRgb(out, view, spec.width() * spec.height(), scratch);
+				writeRgbaAsRgb(out, view, spec.width() * spec.height(), scratch, rgbScratch);
 			} else {
 				view.limit(byteLens[i]);
 				writeFully(out, view);
@@ -210,9 +214,8 @@ public final class StreamProtocol {
 		}
 	}
 
-	private static void writeRgbaAsRgb(ByteChannel out, ByteBuffer rgba, int pixels, byte[] scratch) throws IOException {
-		int chunkPixels = Math.max(1, scratch.length / 4);
-		byte[] rgbOut = new byte[chunkPixels * 3];
+	private static void writeRgbaAsRgb(ByteChannel out, ByteBuffer rgba, int pixels, byte[] scratch, byte[] rgbOut) throws IOException {
+		int chunkPixels = Math.max(1, Math.min(scratch.length / 4, rgbOut.length / 3));
 		int remaining = pixels;
 		while (remaining > 0) {
 			int batch = Math.min(remaining, chunkPixels);

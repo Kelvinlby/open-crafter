@@ -102,6 +102,9 @@ class ReplayConfig:
     server_resource_packs: bool = False
     use_profile_main_hand: bool = True
     preprocess: PreprocessConfig = field(default_factory=PreprocessConfig)
+    render_threads: int | None = None
+    jvm_threads: int | None = None
+    jvm_max_heap: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.streams, tuple):
@@ -128,6 +131,10 @@ class ReplayConfig:
             raise ValueError(f"invalid fps {self.fps}")
         if self.start_seconds < 0 or self.max_seconds < 0:
             raise ValueError("start_seconds and max_seconds must be non-negative")
+        if self.render_threads is not None and self.render_threads < 1:
+            raise ValueError("render_threads must be >= 1")
+        if self.jvm_threads is not None and self.jvm_threads < 1:
+            raise ValueError("jvm_threads must be >= 1")
         if not self.streams or len(set(self.streams)) != len(self.streams):
             raise ValueError("streams must be non-empty and contain no duplicates")
         for name in self.streams:
@@ -175,6 +182,9 @@ class ReplayConfig:
             "server_resource_packs": self.server_resource_packs,
             "use_profile_main_hand": self.use_profile_main_hand,
             "preprocess": self.preprocess,
+            "render_threads": self.render_threads,
+            "jvm_threads": self.jvm_threads,
+            "jvm_max_heap": self.jvm_max_heap,
         }
         data.update(kwargs)
         return ReplayConfig(**data)
@@ -214,6 +224,9 @@ class ReplayConfig:
             server_resource_packs=bool(pick("server_resource_packs", "serverResourcePacks", False)),
             use_profile_main_hand=bool(pick("use_profile_main_hand", "useProfileMainHand", True)),
             preprocess=PreprocessConfig.from_mapping(pick("preprocess", "preprocess", None)),
+            render_threads=pick("render_threads", "renderThreads", None),
+            jvm_threads=pick("jvm_threads", "jvmThreads", None),
+            jvm_max_heap=pick("jvm_max_heap", "jvmMaxHeap", None),
         )
 
     @classmethod

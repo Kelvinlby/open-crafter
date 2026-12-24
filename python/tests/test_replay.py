@@ -533,3 +533,29 @@ def test_collate_numpy_handles_frames_and_dicts():
     assert list(batch["frame_index"]) == [0, 1]
     assert batch["meta"] == [{"k": 1}, {"k": 2}]
     assert len(list(iter_batches([f1, f2], batch_size=2))) == 1
+
+
+def test_pure_python_profile_prep_and_worker_thread_defaults(tmp_path: Path):
+    from opencrafter.replay.worker import prepare_worker_profile
+
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "mods").mkdir()
+    (profile / "saves").mkdir()
+    (profile / "options.txt").write_text("fullscreen:true\nfov:0.7\n", encoding="utf-8")
+
+    target = tmp_path / "worker-game"
+    prepare_worker_profile(profile, target, backend="opengl", data_version=4671)
+    assert (target / "mods").is_symlink()
+    assert not (target / "saves").exists()
+    opts = (target / "options.txt").read_text(encoding="utf-8")
+    assert "version:4671" in opts
+    assert "fullscreen:false" in opts
+    assert 'preferredGraphicsBackend:"opengl"' in opts
+
+    worker = ReplayWorker(profile, ReplayConfig(), pool_workers=8, work_dir=tmp_path / "w", _runtime=object())  # type: ignore[arg-type]
+    jvm_threads = worker._effective_jvm_threads()
+    assert jvm_threads is None or jvm_threads >= 4
+    lp = worker._effective_render_threads({"kind": "cpu"})
+    assert lp is not None and 2 <= lp <= 8
+    assert worker._effective_render_threads({"kind": "integrated"}) is None

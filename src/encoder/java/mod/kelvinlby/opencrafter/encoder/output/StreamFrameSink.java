@@ -28,6 +28,7 @@ public final class StreamFrameSink implements FrameSink {
 	private final BlockingQueue<CapturedFrame> queue = new ArrayBlockingQueue<>(QUEUE_FRAMES);
 	private final Map<String, ArrayDeque<ByteBuffer>> pool = new ConcurrentHashMap<>();
 	private final byte[] scratch = new byte[SCRATCH_BYTES];
+	private final byte[] rgbScratch = new byte[(SCRATCH_BYTES / 4) * 3];
 	private final Thread thread;
 	private volatile boolean cancelled;
 	private volatile boolean closed;
@@ -134,7 +135,7 @@ public final class StreamFrameSink implements FrameSink {
 					returnBuffers(next);
 					continue;
 				}
-				StreamProtocol.writeFrame(channel, next, rgbAlpha, scratch);
+				StreamProtocol.writeFrame(channel, next, rgbAlpha, scratch, rgbScratch);
 				written++;
 				returnBuffers(next);
 			}

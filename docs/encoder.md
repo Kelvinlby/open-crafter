@@ -350,6 +350,11 @@ Dataloader adapters: `dataset.iter_batches(...)` (NumPy / JAX), `dataset.to_torc
 `dataset.to_tf_dataset(...)` (TensorFlow), `dataset.to_hf_dataset(...)` (HuggingFace), and
 `Episode.from_packets(...)` for single-recording streaming.
 
+By default (`workers=None`, `render_threads=None`, `jvm_threads=None`, `jvm_max_heap=None`),
+`PacketDataset` auto-tunes worker count, `LP_NUM_THREADS`, `-XX:ActiveProcessorCount=4`, heap size,
+and `prefetch_size` for the detected device and RAM, and skips 3D rendering during pre-roll seeking
+(only warming up and settling chunk meshes right before each clip's capture start).
+
 ### `.ocs` array streams
 
 `"OCSTREAM1\n"`, u32 header length, header JSON (`width`, `height`, `channels`, `encoding`,

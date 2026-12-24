@@ -54,6 +54,10 @@ public final class ReplayHooks {
 		}
 	}
 
+	public static boolean skipRender() {
+		return test(ReplaySession::skipRender);
+	}
+
 	public static void beforeRender() {
 		run(ReplaySession::beforeRender);
 	}

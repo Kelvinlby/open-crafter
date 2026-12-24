@@ -37,6 +37,53 @@ from .runtime import JavaRuntime, LaunchSpec, resolve_launch_spec
 _LOGGER = logging.getLogger(__name__)
 _XVFB_TRIGGER = "Failed to create window surface: VK_EXT_headless_surface"
 _LOG_TAIL_BYTES = 32 * 1024
+_PROFILE_SKIPPED = frozenset({"saves", "logs", "crash-reports", "screenshots", "debug", "downloads", "command_history.txt"})
+_PROFILE_LINKED = frozenset({"mods", "shaderpacks", "resourcepacks", "resources"})
+
+
+def prepare_worker_profile(
+    profile: Path,
+    target: Path,
+    backend: str = "profile",
+    *,
+    data_version: int | None = None,
+) -> Path:
+    """Fast pure-Python mirror of Java ``WorkerProfile.prepare`` (no JVM spawn per worker)."""
+    if target.exists() or target.is_symlink():
+        shutil.rmtree(target, ignore_errors=True)
+    tmp = target.with_name(target.name + ".tmp")
+    if tmp.exists() or tmp.is_symlink():
+        shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True, exist_ok=True)
+    if profile.is_dir():
+        for entry in profile.iterdir():
+            name = entry.name
+            if name in _PROFILE_SKIPPED:
+                continue
+            dst = tmp / name
+            if name in _PROFILE_LINKED:
+                dst.symlink_to(entry.resolve())
+            elif entry.is_dir():
+                shutil.copytree(entry, dst, symlinks=True)
+            else:
+                shutil.copy2(entry, dst)
+    _patch_options_txt(tmp / "options.txt", backend, data_version=data_version)
+    tmp.rename(target)
+    return target
+
+
+def _patch_options_txt(options_path: Path, backend: str, *, data_version: int | None = None) -> None:
+    lines = options_path.read_text(encoding="utf-8").splitlines() if options_path.is_file() else []
+    drop_prefixes = ("fullscreen:", "onboardAccessibility:", "overrideWidth:", "overrideHeight:")
+    lines = [ln for ln in lines if not ln.startswith(drop_prefixes)]
+    lines.append("fullscreen:false")
+    lines.append("onboardAccessibility:false")
+    if backend != "profile":
+        lines = [ln for ln in lines if not ln.startswith("preferredGraphicsBackend:")]
+        if data_version is not None and not any(ln.startswith("version:") for ln in lines):
+            lines.insert(0, f"version:{data_version}")
+        lines.append(f'preferredGraphicsBackend:"{backend}"')
+    options_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 class ReplayWorkerError(RuntimeError):
@@ -273,6 +320,7 @@ class ReplayWorker:
         translation_cache_dir: str | Path | None = None,
         startup_timeout: float = 180.0,
         frame_timeout: float = 300.0,
+        pool_workers: int = 1,
         _runtime: JavaRuntime | None = None,
     ):
         self.profile = Path(profile).expanduser().resolve()
@@ -282,6 +330,7 @@ class ReplayWorker:
         self.runtime = _runtime if _runtime is not None else JavaRuntime(resolve_launch_spec(launch_spec, project_dir))
         self.startup_timeout = startup_timeout
         self.frame_timeout = frame_timeout
+        self._pool_workers = max(1, pool_workers)
         self._translation_cache_dir = Path(translation_cache_dir).expanduser().resolve() if translation_cache_dir else None
 
         self._owns_work_dir = work_dir is None
@@ -316,11 +365,16 @@ class ReplayWorker:
             return self._ready_info or {}
 
         self._stop_process()
+        device = self.runtime.resolve_device(self.config.effective_gpu_request)
         if not self._profile_prepared:
-            self.runtime.prepare_profile(self.profile, self._game_dir, self.config.backend)
+            prepare_worker_profile(
+                self.profile,
+                self._game_dir,
+                self.config.backend,
+                data_version=device.get("dataVersion"),
+            )
             self._profile_prepared = True
 
-        device = self.runtime.resolve_device(self.config.effective_gpu_request)
         try:
             return self._launch_with_display_fallback(device)
         except ReplayWorkerError as err:
@@ -558,6 +612,32 @@ class ReplayWorker:
                         f"worker did not connect within {self.startup_timeout:.0f}s\n{self.log_tail()}"
                     )
 
+    def _effective_jvm_threads(self) -> int | None:
+        if self.config.jvm_threads is not None:
+            return self.config.jvm_threads
+        cpus = os.cpu_count() or 4
+        # Keep ActiveProcessorCount >= 4 (when >= 4 CPUs exist) so Minecraft's Util.backgroundExecutor
+        # never collapses to 1 thread and starves/deadlocks modded resource reload, while preventing
+        # 32-thread GC/chunk-worker oversubscription across concurrent workers.
+        if cpus >= 4:
+            return 4
+        return None
+
+    def _effective_jvm_max_heap(self) -> str:
+        if self.config.jvm_max_heap is not None:
+            return self.config.jvm_max_heap
+        return "3g" if self._pool_workers >= 4 else "4g"
+
+    def _effective_render_threads(self, device: dict[str, Any]) -> int | None:
+        if device.get("kind") != "cpu":
+            return None
+        if self.config.render_threads is not None:
+            return self.config.render_threads
+        cpus = os.cpu_count() or 4
+        # Empirically tuned on 32t Ryzen 9 9950X: matching total llvmpipe threads to ~cpus avoids
+        # 32xN thread contention (+95% throughput at 8 workers).
+        return max(2, min(8, cpus // self._pool_workers))
+
     def _build_command(self, display: str, endpoint: str, config_path: Path) -> list[str]:
         spec = self.runtime.spec
         cmd: list[str] = []
@@ -565,6 +645,10 @@ class ReplayWorker:
             cmd.extend(["xvfb-run", "-a", "-s", f"-screen 0 {self.config.width}x{self.config.height}x24"])
         cmd.append(spec.java)
         cmd.extend(spec.jvm_args)
+        jvm_threads = self._effective_jvm_threads()
+        if jvm_threads is not None:
+            cmd.append(f"-XX:ActiveProcessorCount={jvm_threads}")
+        cmd.append(f"-Xmx{self._effective_jvm_max_heap()}")
         cmd.append(f"-Dopencrafter.encoder.stream={endpoint}")
         cmd.append(f"-Dopencrafter.encoder.streamConfig={config_path}")
         cmd.extend(["-cp", spec.classpath_str, spec.main_class])
@@ -572,8 +656,7 @@ class ReplayWorker:
         cmd.extend(["--width", str(self.config.width), "--height", str(self.config.height)])
         return cmd
 
-    @staticmethod
-    def _build_env(display: str, device: dict[str, Any]) -> dict[str, str]:
+    def _build_env(self, display: str, device: dict[str, Any]) -> dict[str, str]:
         env = dict(os.environ)
         if display == "offscreen":
             env.pop("DISPLAY", None)
@@ -586,6 +669,9 @@ class ReplayWorker:
             env.pop(key, None)
         for key, value in device.get("env", {}).items():
             env[key] = str(value)
+        render_threads = self._effective_render_threads(device)
+        if render_threads is not None:
+            env["LP_NUM_THREADS"] = str(render_threads)
         return env
 
     def _await_ready_after_episode(self) -> None:

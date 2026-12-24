@@ -90,6 +90,7 @@ public final class StreamPrepMain {
 		out.addProperty("vendor", device.vendor());
 		out.addProperty("node", device.node());
 		out.addProperty("workerGpu", !device.pci().isEmpty() ? device.pci() : device.kind());
+		out.addProperty("dataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
 		out.add("env", setEnv);
 		out.add("unset", unsetEnv);
 		return out;
