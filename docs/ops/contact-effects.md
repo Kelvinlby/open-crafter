@@ -17,9 +17,11 @@ settings screen (`contactEffects` in `config/open-crafter.json`).
 | Hit push | outcome `entity_hurt` of `attack_entity` or `stab` | the hurt entity's whole model is drawn pushed horizontally away from the contact point, out fast (ease out, first 30 %) and smoothly back | `hitPush` (on), `hitPushTicks` (4), `hitPushBlocks` (0.06) |
 
 Every effect starts on the first frame it is drawn, so its first frame shows the world exactly as
-before however late the outcome came; it uses partial ticks, so it moves every frame. Blocks drawn
-by a block-entity renderer (chests, barrels) animate themselves and are left alone. Leaving the
-world or switching an effect off stops it at once.
+before however late the outcome came; it uses partial ticks, so it moves every frame. Duration
+settings (`crackLingerTicks`, `breakShrinkTicks`, `hingeSwingTicks`, `hitPushTicks`) are clamped
+to `1–40` ticks, and `hitPushBlocks` is clamped to `0–0.3` blocks (`ContactEffectsConfig`). Blocks
+drawn by a block-entity renderer (chests, barrels) animate themselves and are left alone. Leaving
+the world or switching an effect off stops it at once.
 
 ## How the swing is found
 
@@ -30,7 +32,7 @@ Each part gets the quarter turn about an axis parallel to x, y or z that maps it
 other model's moving corners; of the turns that fit, the one whose axis passes closest to the
 parts that stay (gate posts, lever base), else to the part itself (a door's edge), wins. A part
 no turn fits but a per-axis stretch does slides instead (a button pressed in); anything else is
-not animated. Turned faces are re-shaded for the direction they face (`FaceShade`), so a door
+not animated. Turned faces are re-shaded for the direction they face (`client.worldblock.FaceShade`), so a door
 swinging round does not jump in brightness.
 
 ## Rendering and optical flow

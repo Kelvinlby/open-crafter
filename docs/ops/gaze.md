@@ -28,14 +28,14 @@ stepped with its exact solution: frame-rate independent, no overshoot, and a ret
 current velocity, so quick successive actions redirect the camera smoothly instead of jittering.
 Yaw always turns the short way round (across ±180°).
 
-| Setting | Default | Meaning |
-|---|---|---|
-| `enabled` | `false` | global toggle |
-| `followServerAim` | `true` | follow a spoofed server rotation |
-| `lookAtActions` | `true` | turn toward off-crosshair actions sent without rotating |
-| `easeInMillis` | 150 | roughly the time to turn onto a target (~90% there) |
-| `holdMillis` | 300 | time on the target after the outcome / last spoofed tick |
-| `easeOutMillis` | 250 | roughly the time to turn back |
+| Setting | Default | Bounds (`GazeConfig`) | Meaning |
+|---|---|---|---|
+| `enabled` | `false` | – | global toggle |
+| `followServerAim` | `true` | – | follow a spoofed server rotation |
+| `lookAtActions` | `true` | – | turn toward off-crosshair actions sent without rotating |
+| `easeInMillis` | 150 | `20–3000` ms | roughly the time to turn onto a target (~90% there) |
+| `holdMillis` | 300 | `0–5000` ms | time on the target after the outcome / last spoofed tick |
+| `easeOutMillis` | 250 | `20–3000` ms | roughly the time to turn back |
 
 Only the local player's own first-person view turns; third person, sleeping and spectating
 another entity stay vanilla (the offset resets).

@@ -52,6 +52,9 @@ Requesting only `depth` (no flow stream) skips the flow passes and the moving-ob
 
 ## Ops
 
+Python: `client.vision` (`opencrafter.vision.Vision(client)` — `configure(...)`, `status()`, plus
+module-level `opencrafter.vision.configure` / `status`).
+
 ### `vision.configure` (any thread)
 
 | Arg | Type | Meaning |
@@ -61,7 +64,8 @@ Requesting only `depth` (no flow stream) skips the flow passes and the moving-ob
 | `fixed_hz` | number, optional | Rate for `fixed_hz` (default 20), clamped to [0.1, 1000] |
 
 Omitted args keep their value. `rate_mode` and `fixed_hz` are persisted
-(`vision.rateMode`, `vision.fixedHz` in `config/open-crafter.json`); `streams` is not.
+(`vision.rateMode` — stored as uppercase enum names `FIXED_HZ` / `TICK` / `MAX_FPS` — and
+`vision.fixedHz` in `config/open-crafter.json`); `streams` is not.
 Returns the same map as `vision.status`.
 
 ### `vision.status` (any thread)
@@ -90,7 +94,7 @@ conventions: view space x right, y up, looking down −z),
 
 ## How it works
 
-Hook points (all in `mixin/vision`, delegating to `client.vision.VisionHooks`):
+Hook points (in `mixin/vision`, plus `mixin/iris/IrisHandRendererMixin.java` for Iris, all delegating to `client.vision.VisionHooks`):
 
 | Hook | Purpose |
 |---|---|
@@ -106,7 +110,7 @@ Hook points (all in `mixin/vision`, delegating to `client.vision.VisionHooks`):
 | `QuadParticleGroup`, `QuadParticleRenderState.add`, `QuadParticleFeatureRenderer` | per-particle quads |
 | `GuiRenderer.executeDrawRange` TAIL | replay GUI draws into the HUD mask |
 | `GuiRenderer.addElementToMesh` (around `buildVertices`), `GuiRenderer.submitBlitFromItemAtlas` | record every GUI element's vertices for GUI motion; tag item icons with their item |
-| Iris `HandRenderer.renderSolid` / `setupGlState` (only when Iris is installed) | shader-pack hand: depth before/after its solid hand pass, its hand projection |
+| Iris `HandRenderer.renderSolid` / `setupGlState` (`mixin/iris/IrisHandRendererMixin.java`, only when Iris is installed) | shader-pack hand: depth before/after its solid hand pass, its hand projection |
 
 **RGB.** A full-screen pass with an own pipeline samples the main render target into an
 RGBA8 texture, flipping rows (both renderpearl backends store row 0 at NDC y = −1, the image
@@ -240,7 +244,7 @@ Verified in a dev client with Sodium 0.9.2 + Iris 1.11.7 (Minecraft 26.3, OpenGL
 - Vulkan backend: Iris 1.11.7 does not start there (no Iris log, `shader_pack_in_use` stays
   false with a pack selected), so shader packs only exist on OpenGL. With Iris and Sodium
   installed on Vulkan everything works as without them (verified on lavapipe, see below).
-- Not verified: other real-world shader packs than Complementary. To verify: install a pack, capture `rgb,flow,flow_occluded` while turning the
+- Not verified: other real-world shader packs than Complementary. To verify: install a pack, capture `rgb,optical_flow,flow_occluded` while turning the
   camera and walking past mobs, and compare the photometric warp error (see below) against
   the shaders-off baseline.
 

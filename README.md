@@ -8,7 +8,7 @@ open-crafter is a three-part embodied AI platform for **Minecraft 26.3**:
 
 Local live-mod interface:
 - **Control channel**: Unix domain socket (loopback TCP with a token on Windows), MessagePack messages (requests, fire-and-forget, batches, events).
-- **Frame channel**: shared-memory ring (`/dev/shm/open-crafter-<pid>`), zero-copy numpy views.
+- **Frame channel**: shared-memory ring (`/dev/shm/open-crafter-<instance>` where `<instance>` is `<pid>-<6 hex>` on Linux outside Flatpak, or `<discovery dir>/<instance>.ring` inside Flatpak / macOS / Windows), zero-copy numpy views.
 
 Works on both OpenGL and Vulkan backends, with or without Iris shader packs. The game's main thread never blocks on the backend.
 
@@ -18,11 +18,13 @@ Works on both OpenGL and Vulkan backends, with or without Iris shader packs. The
 |---|---|
 | Vision | `rgb`: the final presented image (HUD and menus included) · `optical_flow`: ground-truth forward optical flow · `scene_flow`: ground-truth 3D motion · `depth`: planar depth (`inf` = sky, 0 = HUD) · `flow_occluded`: visibility flag. Any combination per frame. Push rate: fixed Hz (default 20 Hz), per client tick, or every frame. |
 | Status | Window resolution, dimension and position, yaw/pitch, health, hunger, air bubbles, status effects (level and time) |
+| Interaction | Ground-truth events (`interaction`, `interaction.outcome`) and per-frame meta `interactions` for every in-world player action (target, contact point, aim, confirmed world outcome) |
 
-## Executors
+## Ops & Executors
 
 | Area | What |
 |---|---|
+| Core (`ops.list`, `sensors.list`, `sensor.read`) | Live op discovery and generic sensor registry queries (Python: `c.ops_list()`, `c.sensors`) |
 | `input.*` | Relative rotation; attack/use; hotbar; **any key mapping by id** (honors the user's bindings, hold-by-lease semantics); raw screen keys (Esc, Enter, …); unicode typing |
 | `inventory.*` | Every vanilla container interaction: all click types, drag, creative, trades, beacon, recipe book, menu buttons, anvil rename, bundles |
 
@@ -51,7 +53,8 @@ with Client() as c:                      # finds the running game by itself
 
 `Client()` pairs with the game automatically on Linux (also Flatpak launchers such as Prism
 from Flathub), macOS and Windows: the game writes a small discovery file that the client looks
-for. `python -m opencrafter` lists running games. To configure it by hand, use
+for. `opencrafter games` (or `python -m opencrafter`) lists running games; the `opencrafter` CLI
+also provides `devices`, `filter`, `label`, `encode`, and `flowviz`. To configure it by hand, use
 the Connection tab of the settings screen in game, or `Client("unix:/path.sock")`, `Client("tcp:127.0.0.1:port",
 token=...)`, `OPENCRAFTER_ENDPOINT` / `OPENCRAFTER_TOKEN` / `OPENCRAFTER_INSTANCE` in Python
 ([details](docs/PROTOCOL.md#11-finding-the-game-discovery)).
@@ -76,7 +79,9 @@ A swing no action asked for (a mod swinging on its own, a click into the air) pl
 neutral swing, so it never looks like an action.
 
 - General: server rotations (hands follow the rotation last sent to the server, read from the
-  outgoing movement packets), no rotation delay, hide empty hand, skip swapping animation
+  outgoing movement packets), no rotation delay, hide empty hand, skip swapping animation,
+  **Remove Skin** (`handView.removeSkin`, default `false`: bare arms use the slim default Alex skin
+  instead of the player's own)
 - Swing Animation: *Left Click* (Vanilla / **Stub**: a short jab to 3–5 % of the swing that
   trembles while held), *Right Click* (Vanilla / **Smooth**: food slides from the hand to the
   middle and eases back when you stop, a copy of a 3D block item flies from the hand and turns
@@ -123,7 +128,8 @@ wins), and Open Crafter only renews or removes the Night Vision effect it added 
 
 - [Architecture](docs/ARCHITECTURE.md): layers, threading, flow semantics
 - [Protocol](docs/PROTOCOL.md): wire format and shared-memory layout
-- Ops: [vision](docs/ops/vision.md) · [status](docs/ops/status.md) · [input](docs/ops/input.md) · [inventory](docs/ops/inventory.md) · [interaction events](docs/ops/interaction.md)
+- [Python package](python/README.md): live client, offline encoder commander, episodes, and ML dataloaders
+- Ops: [core](docs/ops/core.md) · [vision](docs/ops/vision.md) · [status](docs/ops/status.md) · [input](docs/ops/input.md) · [inventory](docs/ops/inventory.md) · [interaction events](docs/ops/interaction.md)
 - Visuals: [gaze](docs/ops/gaze.md) · [contact effects](docs/ops/contact-effects.md)
 - [Recording encoder](docs/encoder.md): headless packet-recording encoding engine (`opencrafter.replay` / `opencrafter encode` / `./gradlew encode`), configurable quality filter, gameplay labeler, and on-the-fly streaming dataloaders
 
@@ -135,7 +141,8 @@ wins), and Open Crafter only renews or removes the Night Vision effect it added 
 ```
 
 Jars land in `build/libs/`. Requires Java 25. For the Python package from source:
-`pip install -e "python[episodes,flowviz]"`.
+`pip install -e "python[episodes,flowviz]"` (all optional extras: `episodes`, `flowviz`, `torch`,
+`tensorflow`, `hf`, `dev`).
 
 ## Release
 

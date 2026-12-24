@@ -1,9 +1,11 @@
 # Status sensor
 
-Sensor `status` (readable with `sensor.read {names: ["status"]}`) and op `status.read`
-(`ThreadAffinity.MAIN`, no args) return the same plain dict, read on the main thread.
+Sensor `status` (readable with `sensor.read {names: ["status"]}`; see [`docs/ops/core.md`](core.md))
+and op `status.read` (`ThreadAffinity.MAIN`, no args) return the same plain dict, read on the main
+thread.
 
-Python: `opencrafter.status.Status(client).read()`.
+Python: `client.status.read()` (`opencrafter.status.Status(client).read()`) or
+`client.sensors.read("status")`.
 
 ```text
 {

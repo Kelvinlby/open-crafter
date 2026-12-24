@@ -14,6 +14,11 @@ Errors are returned as `ok: false` with a message, e.g. wrong screen open
 (`Op needs a MerchantScreen open (current screen: InventoryScreen)`), slot out of range,
 invalid button, empty cursor where one is needed.
 
+Python: `client.inventory` (cached `opencrafter.inventory.Inventory(client)` wrapper) and
+module-level functions in `opencrafter.inventory`, including convenience helpers `left_click`,
+`right_click`, `quick_move`, `swap`, `throw`, `drop_carried`, `clone`, `pickup_all`, plus constants
+`OUTSIDE` (`-999`) and `OFFHAND` (`40`).
+
 ## Screen
 
 | Op | Args | Result | Notes |
@@ -47,7 +52,7 @@ Crafter: `pickup` on an empty crafter grid slot toggles it disabled/enabled (the
 
 ### `inventory.drag`
 
-Args: `slots` (list of int), `button`: `left` (split evenly) | `right` (one each) | `middle`
+Args: `slots` (list of int), `button` (default `"left"`): `left` (split evenly) | `right` (one each) | `middle`
 (full stacks, creative). Needs an item on the cursor. Slots the vanilla screen would not add
 (wrong item, full, not placeable, more slots than items for left/right) are skipped.
 Result: `{slots: [accepted], carried_empty}`. One accepted slot behaves like a plain click.
@@ -62,7 +67,7 @@ in the same container is quick-moved. Needs an empty cursor. Result: `{clicks}`.
 ### `inventory.button`
 
 Args: `id`. Sends `ServerboundContainerButtonClickPacket` after the same local check the
-screen does (`menu.clickMenuButton`), playing the screen's select sound.
+screen does (`menu.clickMenuButton`), playing the screen's select sound. Result: `null`.
 
 | Screen | Ids |
 |---|---|
@@ -75,13 +80,14 @@ screen does (`menu.clickMenuButton`), playing the screen's select sound.
 
 Args: `index` (offer index in the full trade list, 0 = top, independent of scrolling).
 Same as clicking the offer button: selects it and auto-fills the payment slots from the inventory.
-Then take the result from slot 2 with `inventory.click`.
+Then take the result from slot 2 with `inventory.click`. Result: `null`.
 
 ### `inventory.beacon`
 
 Args: `primary` (effect id, e.g. `minecraft:haste`), optional `secondary` (`minecraft:regeneration`
 or the primary again for level II; needs a full pyramid). Needs the payment item in the slot.
 Same as selecting the effects and pressing Done (sends `ServerboundSetBeaconPacket`, closes).
+Result: `null`.
 
 ### `inventory.rename`
 
@@ -93,7 +99,7 @@ Needs an item in the first slot. Result: `{name}`. Typing key by key via `input.
 
 Args: `slot` (slot holding a bundle), `index` (item index as shown in the bundle tooltip, -1
 clears). Same as scrolling the mouse wheel over the bundle (`ServerboundSelectBundleItemPacket`).
-A following right-click `pickup` on the bundle takes out the selected item.
+A following right-click `pickup` on the bundle takes out the selected item. Result: `null`.
 
 ## Recipe book
 
@@ -113,9 +119,9 @@ applies (infinite stacks from the picker, `-999` drops, destroy-item slot).
 | Op | Args | Notes |
 |---|---|---|
 | `inventory.creative_tab` | `tab` (id, e.g. `minecraft:combat`, `minecraft:search`, `minecraft:hotbar`, `minecraft:inventory`) | Selects a shown tab (switches Fabric tab pages as needed). Result `{slot_count}`. |
-| `inventory.creative_scroll` | `position` 0 (top) … 1 (bottom) | Like dragging the scrollbar. Fails if the tab cannot scroll. |
+| `inventory.creative_scroll` | `position` 0 (top) … 1 (bottom) | Like dragging the scrollbar. Fails if the tab cannot scroll. Result: `null`. |
 | `inventory.creative_search` | `text` (`#tag` searches tags) | Selects the search tab and sets its query. Result `{text, results}`. |
-| `inventory.creative_hotbar` | `index` 0-8, `action` `load` \| `save` | Saved toolbars (activator key + number). Creative only, no screen open. |
+| `inventory.creative_hotbar` | `index` 0-8, `action` `load` \| `save` | Saved toolbars (activator key + number). Creative only, no screen open. Result: `null`. |
 
 ## Slot layouts (reference)
 

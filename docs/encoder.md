@@ -78,6 +78,44 @@ client frames. They make decisions about intervals, never about player identitie
   reason. Repetitive legitimate play can be flagged, and automation that varies its
   timing can pass. Use the audit when adjusting thresholds.
 
+#### `QualityConfig` reference (`-Pconfig=quality.json` / `opencrafter.replay.QualityConfig`)
+
+Any key omitted keeps its default:
+
+```json
+{
+  "minSessionSeconds": 120,
+  "idleCutSeconds": 30,
+  "minClipSeconds": 5,
+  "windowSeconds": 60,
+  "windowStepSeconds": 5,
+  "routeWindowSeconds": 180,
+  "quietPathBlocks": 0.08,
+  "quietTurnDegrees": 1.0,
+  "strictMetadata": true,
+  "checkIdle": true,
+  "checkDiscontinuity": true,
+  "checkTickRate": true,
+  "checkSpin": true,
+  "checkActionFlood": true,
+  "checkPeriodicSpeed": true,
+  "checkLoops": true,
+  "checkRegularActions": true,
+  "checkStationaryFarming": true,
+  "maxPathPerSecond": 150.0,
+  "maxServerCorrectionsPerSecond": 4,
+  "minTicksPerWindow": 600,
+  "maxTicksPerWindow": 1800,
+  "extremeTurnDegPerSecond": 720.0,
+  "constantTurnMinDegPerTick": 1.0,
+  "actionFloodPerSecond": 40,
+  "periodicSpeedAutocorr": 0.85,
+  "loopToleranceBlocks": 1.0,
+  "loopMatchRatio": 0.90,
+  "via": { "enabled": true, "maxFailureShare": 0.001, "minFailureAllowance": 10, "cacheDir": null }
+}
+```
+
 ### Gameplay labels
 
 To label a filter snapshot without rendering, run
@@ -120,6 +158,29 @@ common weak activity (`clipPrior`). If the entire clip lacks evidence, `noSignal
 traveling as a placeholder to preserve a three-way split. Exclude these placeholders
 from evidence-based analyses. No evidence is borrowed across cuts.
 
+#### `LabelConfig` reference (`-Pconfig=label.json` / `opencrafter.replay.LabelConfig`)
+
+Any key omitted keeps its default (note `requireSecondAlignedClips` defaults to `false`):
+
+```json
+{
+  "windowRadiusSeconds": 4,
+  "contextRadiusSeconds": 5,
+  "enableContextFallback": true,
+  "enableClipPriorFallback": true,
+  "requireSecondAlignedClips": false,
+  "movementStepBlocks": 0.5,
+  "travelNetBlocks": 4.0,
+  "travelPathBlocks": 12.0,
+  "digMaxNetBlocks": 8.0,
+  "slightMotionBlocks": 1.0,
+  "placementConfirmMicros": 500000,
+  "minWorldY": -64,
+  "maxWorldY": 320,
+  "via": { "enabled": true, "maxFailureShare": 0.001, "minFailureAllowance": 10, "cacheDir": null }
+}
+```
+
 ## Running it
 
 ```bash
@@ -133,7 +194,7 @@ from evidence-based analyses. No evidence is borrowed across cuts.
 | `-Pworkers` | cores / 3, at most 4 | worker clients running at once |
 | `-Pconfig` | built-in defaults | capture settings, a JSON file (below) |
 | `-Pprofile` | `run/` | game profile every worker copies |
-| `-Pgpu` | `auto` | Linux renderer selection by `discrete`, `integrated`, `cpu` or full PCI address |
+| `-Pgpu` | `auto` | Linux renderer selection (`RenderDevice.resolve()`): `auto`, `cpu-auto` (`cpu_auto`, `cpu-igpu`), `discrete`, `integrated` (`igpu`), `cpu` (`software`), PCI address (e.g. `0000:0c:00.0`), render node (`renderD128` / `/dev/dri/renderD128`), or GPU index (`0`, `gpu:0`, `cuda:0`) |
 | `-Pbackend` | `profile` | use the profile setting or request `opengl` or `vulkan` |
 | `-Pdisplay` | `offscreen` | `offscreen` (no window), `xvfb` (private X server), `native` (visible windows) |
 | `-Pretries` | 1 | extra attempts for a recording whose worker failed |
@@ -162,10 +223,14 @@ once their episode is done.
 **The profile.** Each worker's game directory is a copy of the dev client's `run/` folder: mods,
 `options.txt` (GUI scale, render distance, graphics, FOV, ...), mod configs, shader packs and
 resource packs. Configure everything there with `./gradlew runClient` and the encoder uses it.
-`mods/`, `shaderpacks/`, `resourcepacks/` are linked, everything else is copied afresh per worker
-slot at the start of every run (`<output>/.encoder/workers/`). Worlds, logs and crash reports are
-left out. The worker sets the capture size, disables fullscreen and onboarding, applies any
-backend override and disables vsync, frame limiting, pause on lost focus and sound.
+`mods/`, `shaderpacks/`, `resourcepacks/`, and `resources/` are symlinked; everything else is
+copied afresh per worker slot at the start of every run (`<output>/.encoder/workers/`). Worlds,
+logs, crash reports, screenshots, auth/account files (`launcher_accounts.json`,
+`launcher_profiles.json`, `usercache.json`, `realms_persistence.json`, `usernamecache.json`), and
+heavy runtime directories (`assets/`, `libraries/`, `versions/`, `runtime/`, `natives/`, `.fabric/`,
+`.mixin.out/`, `replay_recordings/`, `schematics/`, `backups/`, `webcache2/`) are skipped. The
+worker sets the capture size, disables fullscreen and onboarding, applies any backend override and
+disables vsync, frame limiting, pause on lost focus and sound.
 A replay has no network, so proxy handlers that client mods put on
 connections (e.g. a SOCKS proxy) are removed from the replay connection.
 
@@ -186,13 +251,16 @@ retries that failure on a private X server with the same renderer and backend. S
 `-Pdisplay=xvfb` to use it from the start. Use mods compatible with the requested backend.
 
 - `auto` inherits driver preferences. Explicit requests change only the worker environment.
-- `integrated` and `discrete` select the first matching accessible Linux DRM render node.
-  This requires driver access under `/dev/dri` and the appropriate EGL or Vulkan driver
-  (NVIDIA or Mesa). AMD classification uses the kernel KFD topology. If unavailable,
-  specify the PCI address shown by `ls -l /dev/dri/by-path/`, e.g. `-Pgpu=0000:0c:00.0`.
+- `cpu-auto` (aliases `cpu_auto`, `cpu-igpu`) uses an accessible integrated GPU when present and
+  falls back to Mesa software rendering (`cpu`), never touching discrete GPUs.
+- `integrated` (`igpu`) and `discrete` select the first matching accessible Linux DRM render node.
+  You can also select a device directly by render node (`renderD128` or `/dev/dri/renderD128`),
+  GPU index (`0`, `gpu:0`, or `cuda:0` for NVIDIA), or PCI address shown by `ls -l /dev/dri/by-path/`
+  (e.g. `-Pgpu=0000:0c:00.0`). Hardware selection requires driver access under `/dev/dri` and the
+  appropriate EGL or Vulkan driver (NVIDIA or Mesa). AMD classification uses the kernel KFD topology.
   Selection between multiple NVIDIA cards using the same driver is not guaranteed.
-- `cpu` uses Mesa software rendering (llvmpipe for OpenGL, Lavapipe for Vulkan) and software
-  video encoding. Install the Mesa drivers and ffmpeg with libx265. Start with `-Pworkers=1`.
+- `cpu` (alias `software`) uses Mesa software rendering (llvmpipe for OpenGL, Lavapipe for Vulkan)
+  and software video encoding. Install the Mesa drivers and ffmpeg with libx265. Start with `-Pworkers=1`.
 
 The worker checks the selected renderer and backend before capture. See `renderer` and
 `graphics_backend` in `episode.json` for what Minecraft used. Use a new output folder or
@@ -208,7 +276,7 @@ Any key left out keeps its default.
   "tickPhase": 0.5,
   "width": 864, "height": 480,
   "gpu": "auto", "backend": "profile",
-  "streams": ["rgb", "optical_flow", "flow_occluded"],
+  "streams": ["rgb"], // optional: e.g. ["rgb", "optical_flow", "flow_occluded"]
   "rgb": { "encoder": "auto", "quality": 8, "preset": "", "pixelFormat": "yuv444p10le", "file": "rgb.mkv", "extraArgs": [] },
   "opticalFlow": { "precision": "f16", "q16Scale": 16, "zstdLevel": 3 },
   "sceneFlow": { "precision": "f16", "q16Scale": 64, "zstdLevel": 3 },
@@ -317,22 +385,72 @@ commands, ...).
 Python (`opencrafter.episode`, `pip install "opencrafter[episodes]"`):
 
 ```python
-from opencrafter.episode import Episode
-ep = Episode("datasets/2026-08-29_10-43-24_Noth1ngLeft-...")
-flow = ep.stream("optical_flow")[42]  # (H, W, 2) float32, pixels
-occluded = ep.stream("flow_occluded")[42]
-scene = ep.stream("scene_flow")[42]   # (H, W, 3) float32, blocks (HUD: pixels), if captured
-depth = ep.stream("depth")[42]        # (H, W, 1) float32, blocks; inf = nothing rendered, 0 = HUD
-for meta in ep.frames():
-    meta["replay"]["keys"], meta["camera"]
-for rgb in ep.rgb_frames():            # (H, W, 3) uint8, decoded with the stream's colour tags
-    ...
+from opencrafter import EncodedDataset, Episode
+
+with Episode("datasets/2026-08-29_10-43-24_Noth1ngLeft-...") as ep:
+    flow = ep.stream("optical_flow")[42]  # (H, W, 2) float32, pixels
+    occluded = ep.stream("flow_occluded")[42]
+    scene = ep.stream("scene_flow")[42]   # (H, W, 3) float32, blocks (HUD: pixels), if captured
+    depth = ep.stream("depth")[42]        # (H, W, 1) float32, blocks; inf = nothing rendered, 0 = HUD
+    for frame in ep:                      # synchronized EpisodeFrame across available streams + meta
+        rgb, meta = frame["rgb"], frame.meta
+    # Or iterate metadata / RGB video directly:
+    for meta in ep.frames():
+        meta["replay"]["keys"], meta["camera"]
+    for rgb in ep.rgb_frames():           # (H, W, 3) uint8, decoded with the stream's colour tags
+        ...
+
+# Multi-episode dataset with PacketDataset-compatible API (windowing, shuffling, sharding, adapters):
+ds = EncodedDataset("datasets/", window_size=16, channels_first=True)
+for batch in ds.iter_batches(batch_size=4):
+    ...  # also ds.to_torch(...), ds.to_tf_dataset(...), ds.to_hf_dataset(...)
 ```
 
-To look at the flow, `python -m opencrafter.flowviz <episode> preview.mp4` writes a side-by-side
+To look at the flow, `opencrafter flowviz <episode> preview.mp4` (or
+`python -m opencrafter.flowviz <episode> preview.mp4`) writes a side-by-side
 video: the RGB on the left, and on the right the same frames with the flow drawn as half-transparent
 arrows on a 24 px grid, coloured by direction (`pip install "opencrafter[flowviz]"`, and ffmpeg).
 With a `depth` stream a third panel shows it on a log scale (black: nothing rendered, grey: HUD).
+
+## Python commander & CLI
+
+The `opencrafter` Python package can drive every offline stage directly without invoking Gradle per
+run (invoking the encoder JVM classpath from `worker-launch.json`):
+
+```python
+from opencrafter.replay import (
+    EncodeConfig, EncodeOptions, LabelConfig, QualityConfig,
+    encode_recordings, filter_recordings, label_recordings,
+    list_render_devices, translate_recordings,
+)
+
+devices = list_render_devices()
+clips_jsonl = filter_recordings("/data/packets", "/data/filtered", config=QualityConfig(min_clip_seconds=10))
+labels_gz = label_recordings(clips_jsonl, "/data/labels", config=LabelConfig())
+translated = translate_recordings("/data/packets", "/data/native")  # optional standalone ViaVersion step
+encode_recordings(
+    clips_jsonl, "/data/episodes",
+    config=EncodeConfig(width=864, height=480, fps=20, streams=("rgb", "optical_flow", "flow_occluded")),
+    options=EncodeOptions(workers=4),
+    profile="/path/to/profile",
+)
+```
+
+Unified CLI (`opencrafter` console script or `python -m opencrafter`):
+
+```bash
+opencrafter devices [--json]
+opencrafter filter <input_dir> <output_dir> [--cache DIR] [--workers N] [--config quality.json]
+opencrafter label <clips.jsonl> <output_dir> [--config label.json] [--via-cache DIR]
+opencrafter encode <inputs...> -o <output_dir> [--config encode.json] [--profile DIR] [--workers N] [--gpu ...] [--backend ...] [--display ...] [--retries N] [--stall-minutes N] [--force] [--reserve-gb N]
+opencrafter flowviz <episode_dir> <output.mp4> [--step 24] [--alpha 0.5]
+```
+
+**Launch-spec resolution.** Both offline commander APIs and `PacketDataset` resolve `worker-launch.json`
+in order: (1) explicit `LaunchSpec` / `launch_spec=` / `OPENCRAFTER_LAUNCH_SPEC`, (2) explicit
+`project_dir=` / `OPENCRAFTER_PROJECT_DIR` (runs `./gradlew encoderWorkerLaunch` if missing),
+(3) cached runtime `~/.cache/opencrafter/runtime/26.3/worker-launch.json` (respecting `XDG_CACHE_HOME`),
+(4) auto-detected dev checkout `build/encoder/worker-launch.json`.
 
 ## Rendering on the fly (Python)
 
@@ -340,8 +458,8 @@ When packet archives grow too large to pre-render everything to disk, `opencraft
 raw frames directly from persistent headless worker clients over a local socket (`OCST` v1) — no
 video encoding, no `.ocs` compression and no episode files on disk.
 
-Generate the worker launch spec once with `./gradlew encoderWorkerLaunch` (automatically located in
-a source checkout, or pass `launch_spec=...` / `OPENCRAFTER_LAUNCH_SPEC`).
+Generate the worker launch spec once with `./gradlew encoderWorkerLaunch` (see launch-spec
+resolution above).
 
 ```python
 from opencrafter.replay import FilterConfig, PacketDataset, PreprocessConfig, ReplayConfig
@@ -378,15 +496,17 @@ Dataloader adapters: `dataset.iter_batches(...)` (NumPy / JAX), `dataset.to_torc
 `dataset.to_tf_dataset(...)` (TensorFlow), `dataset.to_hf_dataset(...)` (HuggingFace), and
 `Episode.from_packets(...)` for single-recording streaming.
 
-By default (`workers=None`, `render_threads=None`, `jvm_threads=None`, `jvm_max_heap=None`),
-`PacketDataset` auto-tunes worker count, `LP_NUM_THREADS`, `-XX:ActiveProcessorCount=4`, heap size,
-and `prefetch_size` for the detected device and RAM, and skips 3D rendering during pre-roll seeking
-(only warming up and settling chunk meshes right before each clip's capture start).
+By default (`workers=None`, `prefetch_size=None` on `PacketDataset`; `render_threads=None`,
+`jvm_threads=None`, `jvm_max_heap=None` on `ReplayConfig`), `PacketDataset` auto-tunes worker count,
+`LP_NUM_THREADS`, `-XX:ActiveProcessorCount=4`, heap size, and `prefetch_size` for the detected
+device and RAM, and skips 3D rendering during pre-roll seeking (only warming up and settling chunk
+meshes right before each clip's capture start).
 
 ### `.ocs` array streams
 
-`"OCSTREAM1\n"`, u32 header length, header JSON (`width`, `height`, `channels`, `encoding`,
-`dtype`, `scale`), then per frame u32 length + one zstd frame, then an index: u64 offset per frame,
+`"OCSTREAM1\n"`, u32 header length, header JSON (`"name"`, `"width"`, `"height"`, `"channels"`,
+`"encoding"`, `"dtype"`, `"compression": "zstd"`, plus `"scale"` when `encoding` is `q16-delta` and
+`scale != 1.0`), then per frame u32 length + one zstd frame, then an index: u64 offset per frame,
 u32 frame count, u64 index offset, `"OCSINDEX"` (all big-endian). Encodings: `f16-delta`,
 `q16-delta`, `f32-delta` (each channel a plane, each element minus its left neighbour as an
 integer bit pattern, then byte planes low to high) and `bits` (numpy `packbits` order). `f16` and

@@ -49,11 +49,11 @@ reference client picks the newest `started_ms` unless told otherwise.
 
 ### 1.2 Endpoints
 
-| `transport.listen` | Endpoint |
+| `transport.listen` (JSON) | Endpoint |
 |---|---|
-| `auto` (default) | TCP on Windows (CPython has no Unix sockets there), a Unix socket elsewhere; falls back to TCP if the socket cannot be created |
-| `unix` | `transport.socketPath`, default `<discovery dir>/<instance>.sock` |
-| `tcp` | `127.0.0.1:<transport.tcpPort>`, default port 0 = any free port |
+| `"AUTO"` (default) | TCP on Windows (CPython has no Unix sockets there), a Unix socket elsewhere; falls back to TCP if the socket cannot be created |
+| `"UNIX"` | `transport.socketPath`, default `<discovery dir>/<instance>.sock` |
+| `"TCP"` | `127.0.0.1:<transport.tcpPort>`, default port 0 = any free port |
 
 The game deletes a stale socket file when it starts and removes the file when it stops. Any
 number of backends may connect at once; each connection is independent. TCP connections set
@@ -86,7 +86,7 @@ Backend side (reference client): `Client("unix:/path")` / `Client("tcp:127.0.0.1
 token=...)`, or the environment variables `OPENCRAFTER_ENDPOINT` (`OPENCRAFTER_SOCKET`, a
 socket path, also works), `OPENCRAFTER_TOKEN`, `OPENCRAFTER_INSTANCE` (choose among several
 games by instance, pid or part of the game directory) and `OPENCRAFTER_DISCOVERY_DIR` (extra
-directories to search first). `python -m opencrafter` lists the games it finds.
+directories to search first). `opencrafter games` (or `python -m opencrafter`) lists the games it finds.
 
 ### 1.4 Framing
 
@@ -126,9 +126,9 @@ In Java, handlers receive these types:
 Handlers should read arguments through `api.Args`, which accepts any `Number`.
 
 The game always encodes integers in their smallest form, `Float` as float32 and `Double` as
-float64. `byte[]` and `ByteBuffer` become bin. `Collection`, `Object[]` and primitive arrays
-become arrays. An enum becomes its name as a string. Map keys are encoded with
-`String.valueOf`.
+float64. `byte[]` and `ByteBuffer` become bin. `Collection`, `Object[]`, and primitive arrays
+(`int[]`, `long[]`, `float[]`, `double[]`) become arrays. An enum becomes its name as a string.
+Map keys are encoded with `String.valueOf`.
 
 ### 1.6 Requests and replies
 
@@ -218,6 +218,16 @@ Events carry no `id`. The transport itself sends these:
 Modules publish further events through `EventSink.publish(name, payload)`. Those events go
 to every open connection.
 
+### 1.10 Core introspection and sensor ops (`CoreOpsModule`)
+
+Built-in ops registered on every client (see [`docs/ops/core.md`](ops/core.md) for full details):
+
+| Op | Thread | Args | Result |
+|---|---|---|---|
+| `ops.list` | `ANY` | – | sorted list of all registered op names |
+| `sensors.list` | `ANY` | – | sorted list of all registered sensor names |
+| `sensor.read` | `MAIN` | `names`?: `[str]` (default: all) | `{<sensor name>: <reading>, ...}` |
+
 **Backpressure:** sending never blocks the game. Each connection has its own outbound queue
 and writer thread. The policy is:
 
@@ -249,7 +259,7 @@ therefore stays valid for its own length.
 | 0 | u32 | `magic` | `0x5246434F` (the bytes `"OCFR"`) |
 | 4 | u32 | `version` | `1` |
 | 8 | u64 | `generation` | layout generation: **odd while the layout changes**, even when stable; starts at 2 |
-| 16 | u32 | `slot_count` | N slots (config `transport.ringSlots`, default 3, minimum 2) |
+| 16 | u32 | `slot_count` | N slots (config `transport.ringSlots`, default 3, minimum 2, max 65535; settings UI `2..16`) |
 | 20 | u32 | `max_streams` | 16 |
 | 24 | u64 | `slot_size` | bytes per slot (multiple of 4096) |
 | 32 | u64 | `slots_offset` | file offset of slot 0 (multiple of 4096) |
@@ -366,16 +376,34 @@ acquire fence before the second `seq` read.
 ```python
 from opencrafter import Client
 
-# op names other than ops.list are illustrative
-with Client() as game:                         # default socket path, background reader
+with Client() as game:                         # default discovery, background reader
+    game.ops                                   # ops announced in `hello`
+    game.shm_path                              # frame ring path announced in `hello`
+    game.ops_list()                            # live `ops.list` RPC call
     game.call("ops.list")                      # → result, raises RemoteError on ok:false
+    game.request("status.read", {}, timeout=2) # explicit args dict and per-call timeout
+    fut = game.call_async("status.read")       # → concurrent.futures.Future
     game.send("input.rotate", yaw=1.5)         # fire-and-forget
     game.batch(("input.key", {"key": "forward"}), "status.read")   # → [results]
-    game.on("chat", lambda data: print(data))  # event callback (reader thread)
+    game.send_batch(("input.rotate", {"yaw": 1.0}), ("input.hotbar", {"slot": 0}))
+
+    # Typed feature wrappers (cached properties on Client):
+    game.vision.configure(streams=["rgb", "optical_flow"], rate_mode="fixed_hz", fixed_hz=20)
+    st = game.status.read()
+    all_sensors = game.sensors.read()          # or game.sensors.list() / game.sensors.read("status")
+    game.input.hold(["forward", "sprint"])
+    game.inventory.info()
+
+    cb = game.on("interaction", lambda data: print(data))  # event callback (reader thread)
+    game.off("interaction", cb)                # unregister callback
+
     frames = game.frames()                     # FrameReader for hello.shm
     frame = frames.wait_next(timeout=1.0)      # blocks on `frame` events
     rgb = frame["rgb"]                         # (H, W, 4) uint8, zero-copy, read-only
+    sample = frame.as_dict(rgb_3ch=True)       # plain dict of arrays + frame_index/capture_nanos/seq/meta
     assert frame.valid()
+    for f in frames.iter_frames(max_frames=10, timeout=1.0):
+        ...
 ```
 
 `Client(background=False)` starts no thread. The caller reads replies inline, which avoids

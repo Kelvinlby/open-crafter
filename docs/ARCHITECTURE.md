@@ -16,8 +16,8 @@ Lower layers never import higher ones. Every rule below is enforced automaticall
 
 | Layer | Package | May depend on |
 |---|---|---|
-| Contracts | `mod.kelvinlby.opencrafter.api` | JDK, `core.config.ConfigStore` |
-| Core | `mod.kelvinlby.opencrafter.core` (`core.config`, `core.math`) | JDK, Gson |
+| Contracts | `mod.kelvinlby.opencrafter.api` | JDK, SLF4J, JSpecify, `core.config.ConfigStore` |
+| Core | `mod.kelvinlby.opencrafter.core` (`core.config`, `core.config.handview`, `core.math`) | JDK, Gson, SLF4J |
 | Transport | `mod.kelvinlby.opencrafter.transport` | `api`, `core`, Gson, SLF4J (zero Minecraft/Fabric/LWJGL classes) |
 | Game integration | `mod.kelvinlby.opencrafter.client.*` | everything above + Minecraft/Fabric (plus Fabric `*Accessor`/`*Invoker` interfaces) |
 | Mixins | `mod.kelvinlby.opencrafter.mixin.<area>` | thin hooks, delegate to `client.*` |
@@ -31,7 +31,8 @@ Feature areas are `ModModule`s, installed by `client.OpenCrafterClient` with a `
 | Module | Package | Mixin config |
 |---|---|---|
 | Transport | `transport` | – |
-| Vision (RGB, optical and scene flow, depth) | `client.vision` (`model` leaf, `capture`, `flow`, `gpu`, `gui`, `hud`, `rate`, `record`) | `open-crafter.vision.mixins.json` |
+| Core ops (`ops.list`, `sensors.list`, `sensor.read`) | `client.CoreOpsModule` | – |
+| Vision (RGB, optical and scene flow, depth) | `client.vision` (`model` leaf, `capture`, `flow`, `gpu`, `gui`, `hud`, `rate`, `record`) | `open-crafter.vision.mixins.json`, `open-crafter.iris.mixins.json` |
 | Status sensor | `client.status` | – |
 | Interaction events | `client.interaction` | `open-crafter.interaction.mixins.json` |
 | Input executors | `client.input` | `open-crafter.input.mixins.json` |
@@ -60,8 +61,8 @@ Enforced automatically by `EncoderArchitectureTest` in `./gradlew encoderTest`. 
 | L2 Quality | `encoder.quality` | Configurable session/clip quality filtering (`QualityFilter`, `QualityMain`) and gameplay labeling (`GameplayLabels`, `LabelMain`) with reusable raw telemetry caching (`PacketScan`) |
 | L2 Output | `encoder.output` | `FrameSink`, `DirectBufferPool`, `EpisodeWriter`, `RgbVideoWriter`, `ArrayStreamWriter`, `StreamFrameSink`, `StreamProtocol`, `EpisodeMetadataJson` |
 | L3 Preprocess | `encoder.preprocess` | Composable replay cleaning passes (`ReplayPreprocessor`, `RotationMerger`/`ExcursionFinder`, `SlotPruner`/`SlotDwellPlan`, `OffhandAirplaceRewriter`, `SilentSwapExpander`, `OutOfWorldDigFilter`, `PacketInspect`) |
-| L4 Client | `encoder.client` | Fabric worker mod (`EncoderClient`, `ReplaySession`, `ReplayBootstrap`, `TickPipeline`, `FramePacer`, `ReplayOutput`, `StreamDaemon`, `MotionReplayer`/`RotationTracker`/`VehicleMotion`, `ActionReplayer`/`DigTracker`/`AutoInventoryController`) |
-| L5 Mixin | `encoder.mixin` | Thin replay hooks (`ReplayHooks`) and `*Accessor` interfaces |
+| L4 Client | `encoder.client` | Fabric worker mod (`EncoderClient`, `ReplayHooks`, `ReplaySession`, `ReplayBootstrap`, `TickPipeline`, `FramePacer`, `ReplayOutput`, `StreamDaemon`, `MotionReplayer`/`RotationTracker`/`VehicleMotion`, `ActionReplayer`/`DigTracker`/`AutoInventoryController`) |
+| L5 Mixin | `encoder.mixin` | Thin `*ReplayMixin` / `FramerateLimitTrackerMixin` hooks delegating to `encoder.client.ReplayHooks` plus `*Accessor` interfaces |
 | L5 Pipeline | `encoder.pipeline` | Headless orchestration & CLI (`WorkerProfile`, `WorkerLaunch`, `WorkerPool`/`WorkerProcessMonitor`, `JobScheduler`, `CliArgs`, `EncodeMain`, `StreamPrepMain`) |
 
 ---
@@ -70,7 +71,7 @@ Enforced automatically by `EncoderArchitectureTest` in `./gradlew encoderTest`. 
 
 - **Live client (`client.py`, `_transport.py`, `discovery.py`, `frames.py`, `vision.py`, `inventory.py`, `input.py`, `status.py`, `sensors.py`)**: typed RPC/event client and zero-copy shared-memory frame reader.
 - **Episodes (`episode.py`, `flowviz.py`)**: context-managed `.ocs`/video/meta `Episode`, iterable `EpisodeFrame`, `EncodedDataset`, and flow/depth preview rendering.
-- **Encoder commander & streaming dataloaders (`replay/`)**: strictly acyclic DAG (`config` / `models` / `protocol` / `runtime` / `profile` → `clips` → `worker` / `pool` / `pipeline` → `dataset` → `adapters`) driving both offline encoding (`encode_recordings`, `filter_recordings`, `label_recordings`, `translate_recordings`) and on-the-fly streaming (`PacketDataset`, PyTorch / TensorFlow / JAX-NumPy / HuggingFace).
+- **Encoder commander & streaming dataloaders (`replay/`)**: strictly acyclic DAG (`config` / `protocol` / `profile` / `pool` → `clips` / `runtime` → `models` / `pipeline` → `adapters` / `worker` → `dataset`) driving both offline encoding (`encode_recordings`, `filter_recordings`, `label_recordings`, `translate_recordings`) and on-the-fly streaming (`PacketDataset`, PyTorch / TensorFlow / JAX-NumPy / HuggingFace).
 - **Unified CLI (`cli.py`, `opencrafter` / `python -m opencrafter`)**: `games`, `devices`, `filter`, `label`, `encode`, `flowviz`.
 
 ---
@@ -142,7 +143,7 @@ environment variables in Python. Details in `docs/PROTOCOL.md` §1.1–1.3.
 
 ### Frame channel: shared memory ring
 
-A memory-mapped file (`/dev/shm/open-crafter-<pid>` on Linux, temp dir elsewhere) holding
+A memory-mapped file (`/dev/shm/open-crafter-<instance>` on Linux outside Flatpak, `<discovery dir>/<instance>.ring` inside Flatpak / macOS / Windows) holding
 a small header and N slots (default 3). Each slot carries a stream table (name, dtype,
 channels, width, height, offset) so any combination of streams can be in one frame;
 a per-slot sequence lock lets the backend read the latest frame without syscalls.
@@ -172,8 +173,10 @@ occluded; GUI elements that move (carried item, items moved between slots, scrol
 their own motion, and what they newly cover is occluded.
 Rigid world geometry and entities are exact; particles are included when feasible.
 
-## Executors (summary)
+## Ops & Executors (summary)
 
+- Core (`CoreOpsModule`): `ops.list`, `sensors.list`, and `sensor.read` for live op introspection
+  and reading any registered sensor (see `docs/ops/core.md`).
 - `input.*`: relative rotation, attack/use (left/right click), hotbar selection, any
   `KeyMapping` by id (respecting the user's binding), raw screen keys (Esc, Enter, ...),
   text typing. Holds are leases: re-asserting a key keeps it held; it is released if not

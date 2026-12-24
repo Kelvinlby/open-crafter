@@ -4,7 +4,9 @@ Executors that drive the player through Minecraft's own input layer. Every op ru
 game main thread (`ThreadAffinity.MAIN`) and never blocks. Ops that return `null` are meant
 to be sent fire-and-forget (no `"id"`), but can also be called for an error check.
 
-Python: `opencrafter.input.Input(client)`.
+Python: `client.input` (cached `opencrafter.input.Input(client)` property with helper methods
+`rotate`, `hotbar`, `hold`, `press`, `down`, `up`, `release_all`, `keys`, `attack`, `use`,
+`screen_key`, `type`).
 
 | Op | Args | Result |
 |---|---|---|
@@ -114,12 +116,14 @@ is pressed and released).
 `key`: a vanilla keyboard key name without the `key.keyboard.` prefix, `_` or `.` as separator:
 `escape`, `enter`, `backspace`, `tab`, `space`, `up`, `down`, `left`, `right`, `delete`,
 `insert`, `home`, `end`, `page_up`, `page_down`, `a`-`z`, `0`-`9`, `f1`-`f24`, `left.shift`,
-`keypad.enter`, ... Aliases: `esc`, `return`, `del`, `ins`, `pageup`, `pagedown`. A full
+`keypad.enter`, ... Aliases: `esc`, `return`, `del`, `ins`, `pageup`, `pagedown`, `arrow_up`,
+`arrow_down`, `arrow_left`, `arrow_right`. A full
 `key.keyboard.*` name is accepted too. Names refer to physical key positions (US layout); the
 key code in the event comes from the active OS layout, as for a real key.
 
-`modifiers`: any of `shift`, `ctrl`, `alt`, `super` (aliases `cmd`, `meta`, `win`), and
-`shortcut` (= `ctrl`, or `cmd` on macOS — use it for copy/paste/select-all).
+`modifiers`: any of `shift`, `ctrl` (alias `control`), `alt` (alias `option`), `super` (aliases
+`cmd`, `command`, `meta`, `win`), and `shortcut` (= `ctrl`, or `cmd` on macOS — use it for
+copy/paste/select-all).
 
 ## `input.type`
 

@@ -50,8 +50,9 @@ prediction).
 ## Event `interaction.outcome`
 
 Exactly one per interaction: as soon as the world confirms a consequence, or `effect: false`
-when `interaction.outcomeWindowMillis` (default 500 ms, wall clock) runs out first, or when the
-world is left.
+when `interaction.outcomeWindowMillis` (default 500 ms, clamped to `50..5000` ms, measured on the
+game clock `Util.getNanos()` — wall clock live, virtual clock during replay) runs out first, or
+when the world is left.
 
 | Key | Type | Meaning |
 |---|---|---|
