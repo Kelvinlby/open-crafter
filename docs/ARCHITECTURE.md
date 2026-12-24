@@ -1,44 +1,81 @@
 # open-crafter architecture
 
-open-crafter turns the Minecraft player into an embodied agent. An external process
-(the **backend**) reads **sensors** and drives **executors**. In game it adds a settings
-screen (YACL, `client.config`, opened with `/opencrafter` or from Mod Menu) and a purely
-visual first-person Hand View feature.
+open-crafter is structured into **three cleanly separated parts** released in lockstep under one version:
 
-## Layers
+| Part | Location / Artifact | Role |
+|---|---|---|
+| **1. Java Mod** | `src/main` (`open-crafter-<ver>.jar`) | In-game sensors, visual tweaks, and local control/frame transport interface. Shipped to end users; zero encoder code or dependencies. |
+| **2. Recording Encoder** | `src/encoder` (`open-crafter-encoder-<ver>.jar`) | Standalone headless packet-replay and rendering engine that produces sensor data on disk or streams raw frames directly into dataloaders. Uses the mod only through `mod.kelvinlby.opencrafter.api.*` and Fabric extension entrypoints. |
+| **3. Python Package** | `python/opencrafter` (`opencrafter` on PyPI) | Researcher-facing client and **sole official commander** for the encoder: reads live sensors, commands offline encoding/filtering/labeling, reads `.ocs`/episode datasets, and streams into PyTorch / TensorFlow / JAX / HuggingFace dataloaders. |
 
-Lower layers never import higher ones.
+---
+
+## 1. Java Mod Layers (`src/main`)
+
+Lower layers never import higher ones. Every rule below is enforced automatically by `ArchitectureTest` in `./gradlew test`.
 
 | Layer | Package | May depend on |
 |---|---|---|
-| Contracts | `mod.kelvinlby.opencrafter.api` | JDK, `core.config` |
-| Core | `mod.kelvinlby.opencrafter.core` | JDK, Gson |
-| Transport | `mod.kelvinlby.opencrafter.transport` | `api`, `core` (no Minecraft classes) |
-| Game integration | `mod.kelvinlby.opencrafter.client.*` | everything above + Minecraft/Fabric |
+| Contracts | `mod.kelvinlby.opencrafter.api` | JDK, `core.config.ConfigStore` |
+| Core | `mod.kelvinlby.opencrafter.core` (`core.config`, `core.math`) | JDK, Gson |
+| Transport | `mod.kelvinlby.opencrafter.transport` | `api`, `core`, Gson, SLF4J (zero Minecraft/Fabric/LWJGL classes) |
+| Game integration | `mod.kelvinlby.opencrafter.client.*` | everything above + Minecraft/Fabric (plus Fabric `*Accessor`/`*Invoker` interfaces) |
 | Mixins | `mod.kelvinlby.opencrafter.mixin.<area>` | thin hooks, delegate to `client.*` |
 
 All gameplay code is client-only (`client` entrypoint); the `main` entrypoint does nothing,
-so the jar also loads on dedicated servers.
+so the jar also loads on dedicated servers. Dev-only debug harnesses (`client.vision.debug`,
+`client.interaction.debug`) are strictly gated on `FabricLoader.isDevelopmentEnvironment()`.
 
 Feature areas are `ModModule`s, installed by `client.OpenCrafterClient` with a `ModContext`:
 
 | Module | Package | Mixin config |
 |---|---|---|
 | Transport | `transport` | – |
-| Vision (RGB, optical and scene flow, depth) | `client.vision` | `open-crafter.vision.mixins.json` |
+| Vision (RGB, optical and scene flow, depth) | `client.vision` (`model` leaf, `capture`, `flow`, `gpu`, `gui`, `hud`, `rate`, `record`) | `open-crafter.vision.mixins.json` |
 | Status sensor | `client.status` | – |
 | Interaction events | `client.interaction` | `open-crafter.interaction.mixins.json` |
 | Input executors | `client.input` | `open-crafter.input.mixins.json` |
 | Inventory executors | `client.inventory` | `open-crafter.inventory.mixins.json` |
-| Hand View | `client.handview` (pure math in `client.handview.anim`) | `open-crafter.handview.mixins.json` |
+| Hand View | `client.handview` (pure math in `client.handview.anim`, shared easing in `core.math.Easing`) | `open-crafter.handview.mixins.json` |
 | Inventory View (backpack fly-in / fly-out, hidden tooltips) | `client.inventoryview` (pure math in `client.inventoryview.anim`) | `open-crafter.inventoryview.mixins.json` |
 | Gaze (render-only camera turn) | `client.gaze` (pure math in `client.gaze.anim`) | `open-crafter.gaze.mixins.json` |
-| Contact effects (cracks, break shrink, hinge swing, hit push) | `client.contact` (pure math in `client.contact.anim`) | `open-crafter.contact.mixins.json` |
+| Contact effects (cracks, break shrink, hinge swing, hit push) | `client.contact` (pure math & `EffectClock` in `client.contact.anim`) | `open-crafter.contact.mixins.json` |
 | Custom FOV | `client.fov` | `open-crafter.fov.mixins.json` |
 | Full Bright (Gamma, Potion, Luminance per dimension) | `client.fullbright` | `open-crafter.fullbright.mixins.json` |
-| Temporary block models drawn with the world, and when their block is meshed again (shared by contact effects and Hand View) | `client.worldblock` | `open-crafter.worldblock.mixins.json` |
+| Temporary block models, chunk-mesh hidden-block overrides & world-submit hooks (shared by contact effects and Hand View) | `client.worldblock` | `open-crafter.worldblock.mixins.json` |
 | Shader mod detection (shared) | `client.compat` | – |
 | Settings screen | `client.config` | – |
+
+---
+
+## 2. Recording Encoder Layers (`src/encoder`)
+
+Enforced automatically by `EncoderArchitectureTest` in `./gradlew encoderTest`. Lower layers never import `pipeline`, and `format`, `config`, `translate`, `quality`, `output`, and `pipeline` have **zero** `net.minecraft.*` / `com.mojang.*` imports.
+
+| Layer | Package | Responsibilities |
+|---|---|---|
+| L0 Format | `encoder.format` | `.mcrec`/`.tar` readers, `RecordingClip`, `VarInts`, `EncoderVersion` |
+| L1 Config | `encoder.config` | `EncodeConfig` (incl. `Preprocess` toggles & numeric limits), `ViaConfig`, `QualityConfig`, `LabelConfig`, `Job`, `RenderDevice` (`EnvPatch`) |
+| L2 Translate | `encoder.translate` | Optional ViaVersion/ViaBackwards translation (`ViaRuntime`, `ProtocolNormalizer`, `RecordingTranslator`) |
+| L2 Quality | `encoder.quality` | Configurable session/clip quality filtering (`QualityFilter`, `QualityMain`) and gameplay labeling (`GameplayLabels`, `LabelMain`) with reusable raw telemetry caching (`PacketScan`) |
+| L2 Output | `encoder.output` | `FrameSink`, `DirectBufferPool`, `EpisodeWriter`, `RgbVideoWriter`, `ArrayStreamWriter`, `StreamFrameSink`, `StreamProtocol`, `EpisodeMetadataJson` |
+| L3 Preprocess | `encoder.preprocess` | Composable replay cleaning passes (`ReplayPreprocessor`, `RotationMerger`/`ExcursionFinder`, `SlotPruner`/`SlotDwellPlan`, `OffhandAirplaceRewriter`, `SilentSwapExpander`, `OutOfWorldDigFilter`, `PacketInspect`) |
+| L4 Client | `encoder.client` | Fabric worker mod (`EncoderClient`, `ReplaySession`, `ReplayBootstrap`, `TickPipeline`, `FramePacer`, `ReplayOutput`, `StreamDaemon`, `MotionReplayer`/`RotationTracker`/`VehicleMotion`, `ActionReplayer`/`DigTracker`/`AutoInventoryController`) |
+| L5 Mixin | `encoder.mixin` | Thin replay hooks (`ReplayHooks`) and `*Accessor` interfaces |
+| L5 Pipeline | `encoder.pipeline` | Headless orchestration & CLI (`WorkerProfile`, `WorkerLaunch`, `WorkerPool`/`WorkerProcessMonitor`, `JobScheduler`, `CliArgs`, `EncodeMain`, `StreamPrepMain`) |
+
+---
+
+## 3. Python Package Layers (`python/opencrafter`)
+
+- **Live client (`client.py`, `_transport.py`, `discovery.py`, `frames.py`, `vision.py`, `inventory.py`, `input.py`, `status.py`, `sensors.py`)**: typed RPC/event client and zero-copy shared-memory frame reader.
+- **Episodes (`episode.py`, `flowviz.py`)**: context-managed `.ocs`/video/meta `Episode`, iterable `EpisodeFrame`, `EncodedDataset`, and flow/depth preview rendering.
+- **Encoder commander & streaming dataloaders (`replay/`)**: strictly acyclic DAG (`config` / `models` / `protocol` / `runtime` / `profile` → `clips` → `worker` / `pool` / `pipeline` → `dataset` → `adapters`) driving both offline encoding (`encode_recordings`, `filter_recordings`, `label_recordings`, `translate_recordings`) and on-the-fly streaming (`PacketDataset`, PyTorch / TensorFlow / JAX-NumPy / HuggingFace).
+- **Unified CLI (`cli.py`, `opencrafter` / `python -m opencrafter`)**: `games`, `devices`, `filter`, `label`, `encode`, `flowviz`.
+
+---
+
+## Mod Internals
 
 Settings live in `core.config` (`ConfigStore`, one POJO per area). The settings screen edits a
 copy and hands it back with `ConfigStore.replace`; `onReplace` listeners apply it (the

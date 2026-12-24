@@ -108,6 +108,10 @@ val encoderWorkerLaunch = tasks.register("encoderWorkerLaunch") {
 	doLast {
 		val run = runTask.get()
 		val json = groovy.json.JsonOutput.toJson(mapOf(
+			"version" to project.version.toString(),
+			"minecraftVersion" to providers.gradleProperty("minecraft_version").get(),
+			"protocolVersion" to 777,
+			"dataVersion" to 4671,
 			"java" to run.javaLauncher.get().executablePath.asFile.absolutePath,
 			// Loom's @argFile only carries the classpath and is written when the run task executes,
 			// which never happens here: drop it, the worker gets the classpath with -cp instead.
@@ -163,9 +167,20 @@ tasks.register<JavaExec>("encode") {
 	}
 }
 
+// Standalone encoder Fabric worker jar (never bundled in the gameplay mod jar).
+tasks.register<Jar>("encoderJar") {
+	description = "Builds the standalone open-crafter-encoder jar (separate from the gameplay mod jar)."
+	group = "encoder"
+	archiveBaseName.set("open-crafter-encoder")
+	from(encoder.output)
+	from("LICENSE") {
+		rename { "${it}_open-crafter-encoder" }
+	}
+}
+
 // Analyze the packet stream without starting a client or rendering frames.
 tasks.register<JavaExec>("filterRecordings") {
-	description = "Selects gameplay clips from finalized 26.3 connection recordings."
+	description = "Selects gameplay clips from finalized packet recordings."
 	group = "encoder"
 	classpath = encoder.runtimeClasspath
 	mainClass = "mod.kelvinlby.opencrafter.encoder.quality.QualityMain"
@@ -174,22 +189,34 @@ tasks.register<JavaExec>("filterRecordings") {
 	val input = path("input")
 	val output = path("output")
 	if (input != null && output != null) {
-		args(input, output, path("qualityCache") ?: "$output.cache", providers.gradleProperty("workers").getOrElse("2"))
+		args(listOfNotNull(
+			"--input", input,
+			"--output", output,
+			"--cache", path("qualityCache") ?: "$output.cache",
+			"--workers", providers.gradleProperty("workers").getOrElse("2"),
+			path("config")?.let { "--config=$it" }
+		))
 	} else {
 		doFirst { throw GradleException("Give -Pinput=<packets folder> and -Poutput=<new folder>") }
 	}
 }
 
 tasks.register<JavaExec>("labelRecordings") {
-	description = "Annotates filtered 26.3 clips with time-aligned gameplay labels."
+	description = "Annotates filtered clips with time-aligned gameplay labels."
 	group = "encoder"
 	classpath = encoder.runtimeClasspath
 	mainClass = "mod.kelvinlby.opencrafter.encoder.quality.LabelMain"
 	maxHeapSize = "4g"
-	val input = providers.gradleProperty("input").orNull
-	val output = providers.gradleProperty("output").orNull
+	fun path(name: String) = providers.gradleProperty(name).orNull?.let { file(it).absolutePath }
+	val input = path("input")
+	val output = path("output")
 	if (input != null && output != null) {
-		args(file(input).absolutePath, file(output).absolutePath)
+		args(listOfNotNull(
+			"--input", input,
+			"--output", output,
+			path("config")?.let { "--config=$it" },
+			path("viaCache")?.let { "--via-cache=$it" }
+		))
 	} else {
 		doFirst { throw GradleException("Give -Pinput=<clips.jsonl> and -Poutput=<new folder>") }
 	}

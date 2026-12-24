@@ -1,13 +1,16 @@
 # open-crafter
 
-A Fabric mod for Minecraft 26.3 that turns the player into an embodied AI agent.
-An external **backend** (your model / inference engine) reads **sensors** and drives
-**executors** through a low-latency local interface:
+open-crafter is a three-part embodied AI platform for **Minecraft 26.3**:
 
+1. **Java Mod (`src/main`, `open-crafter-<ver>.jar`)** — In-game sensors (`vision`, `status`, `interaction`), executors (`input`, `inventory`), visual tweaks (`Hand View`, `Gaze`, `Contact Effects`, `Inventory View`, `Custom FOV`, `Full Bright`), and a low-latency local control + shared-memory frame interface. Shipped to end users with zero encoder code or dependencies.
+2. **Recording Encoder (`src/encoder`, `open-crafter-encoder-<ver>.jar`)** — High-performance headless encoding engine that replays `.mcrec` packet recordings using user-provided Minecraft profiles and configurable preprocessing/filtering/labeling, writing compressed episodes to disk or streaming raw frames over local sockets. Never bundled in the gameplay mod jar.
+3. **Python Package (`python/opencrafter`, PyPI `opencrafter`)** — Synced 1:1 with the mod version. Used by ML researchers to read live sensors, command offline encoding/filtering/labeling (`encode_recordings`, `opencrafter` CLI), read episodes (`Episode`, `EncodedDataset`), or stream rendered packet data directly into PyTorch, TensorFlow, JAX/NumPy, and HuggingFace dataloaders (`PacketDataset`).
+
+Local live-mod interface:
 - **Control channel**: Unix domain socket (loopback TCP with a token on Windows), MessagePack messages (requests, fire-and-forget, batches, events).
 - **Frame channel**: shared-memory ring (`/dev/shm/open-crafter-<pid>`), zero-copy numpy views.
 
-Works on both OpenGL and Vulkan backends. The game's main thread never blocks on the backend.
+Works on both OpenGL and Vulkan backends, with or without Iris shader packs. The game's main thread never blocks on the backend.
 
 ## Sensors
 
@@ -122,23 +125,24 @@ wins), and Open Crafter only renews or removes the Night Vision effect it added 
 - [Protocol](docs/PROTOCOL.md): wire format and shared-memory layout
 - Ops: [vision](docs/ops/vision.md) · [status](docs/ops/status.md) · [input](docs/ops/input.md) · [inventory](docs/ops/inventory.md) · [interaction events](docs/ops/interaction.md)
 - Visuals: [gaze](docs/ops/gaze.md) · [contact effects](docs/ops/contact-effects.md)
-- [Recording encoder](docs/encoder.md): `./gradlew encode` replays packet recordings in parallel headless clients and writes RGB / flow / sensor datasets (a development tool, not part of the mod)
+- [Recording encoder](docs/encoder.md): headless packet-recording encoding engine (`opencrafter.replay` / `opencrafter encode` / `./gradlew encode`), configurable quality filter, gameplay labeler, and on-the-fly streaming dataloaders
 
 ## Build
 
 ```bash
-./gradlew build
+./gradlew build          # Gameplay mod jar + mod unit tests + encoder unit tests
+./gradlew encoderJar     # Standalone open-crafter-encoder-<ver>.jar (never bundled in mod jar)
 ```
 
-Jars land in `build/libs/`. Requires Java 25. For the Python client from source:
+Jars land in `build/libs/`. Requires Java 25. For the Python package from source:
 `pip install -e "python[episodes,flowviz]"`.
 
 ## Release
 
 Run the **publish** workflow (Actions → publish → Run workflow) and enter a version without "v"
-(e.g. `0.2.0`). It builds the mod and the Python package with that version, publishes the package
-to PyPI and creates the GitHub release `v<version>` with the jars and the commits since the
-previous release.
+(e.g. `0.2.0`). It builds the mod jar, standalone encoder jar, and Python package under that
+same version (even when one side has no code change, keeping versions strictly in sync), publishes
+`opencrafter` to PyPI, and creates the GitHub release `v<version>` with the jars and changelog.
 
 ## License
 

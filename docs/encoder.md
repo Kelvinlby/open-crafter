@@ -1,21 +1,30 @@
 # Recording encoder
 
-Turns packet recordings (the `.mcrec` recorders) into datasets: it replays each recording in a
-headless 26.3 client running open-crafter and writes what open-crafter's sensors saw, frame by
-frame. It is a development tool. It is **not part of the mod**: its code lives in its own source
-set (`src/encoder`) and is its own Fabric mod (`open-crafter-encoder`), loaded only by the
-encoder's worker clients, and the mod jar never contains it.
+Turns packet recordings (the `.mcrec` recorders) into datasets or live tensor streams: it replays
+each recording in headless 26.3 worker clients running open-crafter and outputs what open-crafter's
+sensors saw, frame by frame. It is a standalone headless engine **never shipped inside the gameplay
+mod jar**: its code lives in `src/encoder` and builds as a separate Fabric mod (`./gradlew encoderJar`
+→ `open-crafter-encoder-<ver>.jar`) loaded only by encoder worker clients. The official commander for
+researchers is the `opencrafter` Python package (`opencrafter.replay` and the `opencrafter` CLI).
 
-## Selecting training clips from AnarchyMC
+## Selecting training clips (Quality Filtering)
 
-Run the filter against the finalized packet folder. It needs Java 25 and reads the 26.3
-server protocol (777), including Via-translated clients. No Minecraft client starts.
+Run the filter against the finalized packet folder (from Python via `opencrafter.replay.filter_recordings(...)`,
+`opencrafter filter ...`, or Gradle). It needs Java 25 and supports Minecraft 26.3 natively plus optional
+ViaVersion translation for older/newer recordings (`via.enabled`, `true` by default). No Minecraft client starts.
 
 ```bash
 ./gradlew filterRecordings -Pinput=/mnt/Dataset/AnarchyMC/packets \
-  -Poutput=/mnt/Dataset/AnarchyMC/filtered -PqualityCache="$HOME/.cache/opencrafter/anarchy" -Pworkers=2
+  -Poutput=/mnt/Dataset/AnarchyMC/filtered -PqualityCache="$HOME/.cache/opencrafter/anarchy" \
+  -Pworkers=2 [-Pconfig=quality.json]
 ./gradlew encode -Pinput=/mnt/Dataset/AnarchyMC/filtered/clips.jsonl -Poutput=/path/to/episodes
 ```
+
+All AnarchyMC/`reed` thresholds below are the **defaults** in `QualityConfig` (`-Pconfig=quality.json`
+or Python `QualityConfig(...)`) and can be overridden without editing code (including `strictMetadata: false`
+for flat directories or recordings without `connectionId`/`recordingId` headers, per-rule toggles, and `via`
+settings). Because `PacketScan` caches raw 1-second telemetry rather than filter decisions, re-running with
+different `QualityConfig` thresholds reuses the cache.
 
 Use a **new output directory** for each snapshot. The filter only reads the source tree.
 It scans finalized `.mcrec` files, checks the segment chain and block integrity, and skips
@@ -75,8 +84,12 @@ To label a filter snapshot without rendering, run
 
 ```bash
 ./gradlew labelRecordings -Pinput=/mnt/Dataset/AnarchyMC/filtered/clips.jsonl \
-  -Poutput=/mnt/Dataset/AnarchyMC/filtered/labels
+  -Poutput=/mnt/Dataset/AnarchyMC/filtered/labels [-Pconfig=label.json] [-PviaCache=...]
 ```
+
+All window radii, thresholds, fallback switches (`enableContextFallback`, `enableClipPriorFallback`),
+clip-alignment check (`requireSecondAlignedClips`), and optional `via` translation settings are configurable
+via `LabelConfig` (`-Pconfig=label.json` or Python `LabelConfig(...)`) while keeping the tuned defaults below.
 
 Use the original grouped manifest and a new output directory. The task reads the retained
 recordings once. It writes only a compressed sidecar and a summary. Keep using the original
@@ -213,7 +226,21 @@ Any key left out keeps its default.
     "silentSwapExpansion": true,
     "outOfWorldDigs": true,
     "autoCloseInventory": true,
-    "snapTeleports": true
+    "snapTeleports": true,
+    "maxDigReachBlocks": 10.0,
+    "maxActiveDigDistance": 8.0,
+    "maxIdleDigTicks": 40,
+    "inventoryCloseGraceTicks": 20,
+    "rotationLookaheadTicks": 20,
+    "teleportSnapDistance": 5.0,
+    "minWorldY": -64,
+    "maxWorldY": 320
+  },
+  "via": {
+    "enabled": true,
+    "maxFailureShare": 0.001,
+    "minFailureAllowance": 10,
+    "cacheDir": null
   }
 }
 ```
@@ -237,7 +264,8 @@ Any key left out keeps its default.
 | `s2cDelayMillis` | how long server packets take to reach the replayed client; -1 = the recording's ping |
 | `serverResourcePacks` | let the recorded server push resource packs (downloads them) |
 | `useProfileMainHand` | keep the replayed player's main hand locked to this profile's `options.txt` `mainHand` setting instead of the recorded player's (`true` by default) |
-| `preprocess` | replay preprocessing toggles (`enabled` master switch plus per-pass `slotPruning`, `rotationMerging`, `offhandAirplace`, `silentSwapExpansion`, `outOfWorldDigs`, `autoCloseInventory`, `snapTeleports`, all `true` by default) |
+| `preprocess` | replay preprocessing toggles (`enabled` plus all 7 passes) and numeric limits (`maxDigReachBlocks`, `maxActiveDigDistance`, `maxIdleDigTicks`, `inventoryCloseGraceTicks`, `rotationLookaheadTicks`, `teleportSnapDistance`, `minWorldY`, `maxWorldY`), all defaulting to the tuned values above |
+| `via` | optional ViaVersion/ViaBackwards protocol translation (`enabled`, `maxFailureShare`, `minFailureAllowance`, `cacheDir`) |
 
 **Choosing the RGB format.** Minecraft's pixel-art textures carry much of their detail in colour:
 converting to 4:2:0 alone, before any compression, limits a frame to about 35.7 dB RGB PSNR, so

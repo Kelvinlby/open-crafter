@@ -25,7 +25,7 @@ jobs:
       - name: make gradle wrapper executable
         run: chmod +x ./gradlew
       - name: build
-        run: ./gradlew build -Pversion=${{ steps.vars.outputs.sha_short }}
+        run: ./gradlew build encoderJar -Pversion=${{ steps.vars.outputs.sha_short }}
       - name: capture build artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -75,3 +75,17 @@ jobs:
           name: transport-tests-${{ matrix.os }}
           path: build/reports/tests/
           retention-days: 7
+
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: checkout repository
+        uses: actions/checkout@v7
+      - name: setup python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: install python package and test dependencies
+        run: python -m pip install -e "./python[episodes,dev]"
+      - name: run python unit tests
+        run: pytest python/tests/test_client_and_frames.py python/tests/test_episode.py python/tests/test_replay_unit.py -q

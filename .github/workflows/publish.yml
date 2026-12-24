@@ -74,20 +74,31 @@ jobs:
           distribution: 'microsoft'
       - name: setup gradle
         uses: gradle/actions/setup-gradle@v6
-      - name: build the mod
+      - name: build the mod and standalone encoder jar
         run: |
           chmod +x ./gradlew
-          ./gradlew build -Pversion="$VERSION"
+          ./gradlew build encoderJar -Pversion="$VERSION"
           built=$(unzip -p "build/libs/open-crafter-$VERSION.jar" fabric.mod.json | jq -r .version)
           if [ "$built" != "$VERSION" ]; then
-            echo "::error::the jar's fabric.mod.json says version $built"
+            echo "::error::the mod jar's fabric.mod.json says version $built"
+            exit 1
+          fi
+          if unzip -l "build/libs/open-crafter-$VERSION.jar" | grep -q "mod/kelvinlby/opencrafter/encoder/"; then
+            echo "::error::open-crafter-$VERSION.jar must never contain encoder classes"
+            exit 1
+          fi
+          enc_built=$(unzip -p "build/libs/open-crafter-encoder-$VERSION.jar" fabric.mod.json | jq -r .version)
+          if [ "$enc_built" != "$VERSION" ]; then
+            echo "::error::the encoder jar's fabric.mod.json says version $enc_built"
             exit 1
           fi
       - name: upload jars
         uses: actions/upload-artifact@v7
         with:
           name: mod-jars
-          path: build/libs/open-crafter-${{ inputs.version }}*.jar
+          path: |
+            build/libs/open-crafter-${{ inputs.version }}*.jar
+            build/libs/open-crafter-encoder-${{ inputs.version }}*.jar
           retention-days: 7
 
   python:
