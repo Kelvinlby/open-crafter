@@ -541,8 +541,9 @@ def _default_worker_count(device_kind: str) -> int:
         # 16-worker sustained throughput (~50 fps with flow) at 42% faster startup and half the RAM.
         return max(1, min(12, cpus // 4, ram_cap))
     if device_kind == "integrated":
-        # Consumer iGPUs (e.g. Ryzen Raphael RDNA2) saturate at 2-3 workers (~75-78 fps with flow).
-        return max(1, min(3, cpus // 4, ram_cap))
+        # Empirically optimal across Ryzen 5 9600X (12t -> 3w, ~76 fps) and Ryzen 9 9950X
+        # (32t -> 8w, ~41 fps with Iris shaders / 89-105 fps Sodium no-shaders).
+        return max(1, min(8, cpus // 4, ram_cap))
     return max(1, min(8, cpus // 3, ram_cap))
 
 
