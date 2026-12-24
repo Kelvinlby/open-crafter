@@ -1,31 +1,81 @@
-"""Adapters connecting ``PacketDataset`` to dataloaders of all kinds.
+"""Adapters connecting ``PacketDataset`` and ``EncodedDataset`` to ML dataloaders.
 
 Supports plain NumPy/JAX batching, PyTorch ``DataLoader`` / ``IterableDataset`` (with automatic
-worker & distributed sharding), TensorFlow ``tf.data.Dataset`` and HuggingFace ``datasets``.
-All ML framework imports are lazy so the core package stays lightweight (only ``numpy``).
+worker & distributed sharding and worker-pool resource sizing), TensorFlow ``tf.data.Dataset``,
+and HuggingFace ``datasets``. All ML framework imports are lazy so the core package stays
+lightweight (only ``numpy``).
 """
 
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any, Iterable, Iterator, Sequence
+from typing import Any, Iterable, Iterator, Sequence
 
 import numpy as np
 
 from .config import STREAM_SPECS
-from .dataset import FrameWindow
-from .worker import RenderedFrame
+from .models import FrameWindow, RenderedFrame, transpose_array_channels
 
-if TYPE_CHECKING:
-    from .dataset import PacketDataset
+__all__ = [
+    "collate_numpy",
+    "iter_batches",
+    "to_hf_dataset",
+    "to_tf_dataset",
+    "to_torch_dataset",
+    "torch_collate",
+]
 
 
-def _to_plain_dict(sample: Any, *, channels_first: bool, include_meta: bool) -> dict[str, Any]:
-    if isinstance(sample, (RenderedFrame, FrameWindow)):
+def _to_plain_dict(sample: Any, *, channels_first: bool = False, include_meta: bool = True) -> dict[str, Any]:
+    if isinstance(sample, (RenderedFrame, FrameWindow)) or hasattr(sample, "as_dict"):
         return sample.as_dict(channels_first=channels_first, include_meta=include_meta)
     if isinstance(sample, dict):
-        return sample
-    raise TypeError(f"Expected RenderedFrame, FrameWindow or dict, got {type(sample).__name__}")
+        out = dict(sample)
+        if not include_meta:
+            out.pop("meta", None)
+            out.pop("metas", None)
+        if channels_first:
+            for key, value in list(out.items()):
+                if isinstance(value, np.ndarray) and value.ndim in (3, 4):
+                    out[key] = transpose_array_channels(value, to_channels_first=True)
+        return out
+    raise TypeError(f"Expected RenderedFrame, FrameWindow, EpisodeFrame or dict, got {type(sample).__name__}")
+
+
+def _adapt_sample(
+    raw: Any,
+    *,
+    src_channels_first: bool,
+    dst_channels_first: bool,
+    include_meta: bool,
+    stream_names: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Normalizes any dataset sample to a plain dict with exact target channel layout and metadata."""
+    if isinstance(raw, (RenderedFrame, FrameWindow)) or hasattr(raw, "as_dict"):
+        # raw's arrays are already in src_channels_first layout; extract without extra transpose first.
+        sample = raw.as_dict(channels_first=False, include_meta=include_meta)
+    elif isinstance(raw, dict):
+        sample = dict(raw)
+        if not include_meta:
+            sample.pop("meta", None)
+            sample.pop("metas", None)
+    else:
+        raise TypeError(f"Expected RenderedFrame, FrameWindow, EpisodeFrame or dict, got {type(raw).__name__}")
+
+    if src_channels_first != dst_channels_first:
+        target_keys = set(stream_names) if stream_names is not None else None
+        for key, value in list(sample.items()):
+            if not isinstance(value, np.ndarray):
+                continue
+            if target_keys is not None and key not in target_keys:
+                continue
+            if value.ndim in (3, 4):
+                sample[key] = transpose_array_channels(value, to_channels_first=dst_channels_first)
+    return sample
+
+
+def _union_keys(dicts: Sequence[dict[str, Any]]) -> list[str]:
+    return list(dict.fromkeys(key for d in dicts for key in d.keys()))
 
 
 def collate_numpy(
@@ -38,7 +88,7 @@ def collate_numpy(
     if not samples:
         raise ValueError("cannot collate an empty batch")
     dicts = [_to_plain_dict(s, channels_first=channels_first, include_meta=include_meta) for s in samples]
-    keys = list(dicts[0].keys())
+    keys = _union_keys(dicts)
     batch: dict[str, Any] = {}
     for key in keys:
         values = [d.get(key) for d in dicts]
@@ -72,15 +122,26 @@ def iter_batches(
         yield collate_numpy(buf, channels_first=channels_first, include_meta=include_meta)
 
 
-def torch_collate(samples: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """PyTorch ``DataLoader(collate_fn=torch_collate)`` that stacks tensors and preserves variable-length metadata."""
+def torch_collate(
+    samples: Sequence[Any],
+    *,
+    channels_first: bool = False,
+    include_meta: bool = True,
+) -> dict[str, Any]:
+    """PyTorch ``DataLoader(collate_fn=torch_collate)`` stacking tensors and preserving metadata.
+
+    Accepts dicts, ``RenderedFrame``, ``FrameWindow``, or ``EpisodeFrame`` samples and unions keys
+    across all elements so optional fields like ``"label"`` / ``"labels"`` are never dropped.
+    """
     import torch
 
     if not samples:
         raise ValueError("cannot collate an empty batch")
+    dicts = [_to_plain_dict(s, channels_first=channels_first, include_meta=include_meta) for s in samples]
+    keys = _union_keys(dicts)
     batch: dict[str, Any] = {}
-    for key in samples[0].keys():
-        values = [s.get(key) for s in samples]
+    for key in keys:
+        values = [d.get(key) for d in dicts]
         if all(torch.is_tensor(v) for v in values):
             batch[key] = torch.stack(values, dim=0)
         elif all(isinstance(v, np.ndarray) for v in values):
@@ -108,8 +169,18 @@ def _distributed_rank_and_world(
     return (0 if rank is None else rank), (1 if world_size is None else world_size)
 
 
+def _dataset_stream_schema(dataset: Any) -> tuple[tuple[str, ...], int | None, int | None]:
+    """Extracts ``(streams, height, width)`` from either ``PacketDataset`` or ``EncodedDataset``."""
+    cfg = getattr(dataset, "config", None)
+    if cfg is not None and hasattr(cfg, "streams"):
+        return tuple(cfg.streams), int(cfg.height), int(cfg.width)
+    if hasattr(dataset, "stream_schema"):
+        return dataset.stream_schema()
+    raise TypeError(f"Unsupported dataset type for schema inspection: {type(dataset).__name__}")
+
+
 def to_torch_dataset(
-    dataset: PacketDataset,
+    dataset: Any,
     *,
     channels_first: bool = True,
     include_meta: bool = True,
@@ -118,16 +189,18 @@ def to_torch_dataset(
 ) -> Any:
     """Returns a picklable ``torch.utils.data.IterableDataset`` backed by ``dataset``.
 
-    Automatically shards clips across ``DataLoader(num_workers=N)`` workers and ``torch.distributed``
-    ranks so each PyTorch worker owns one persistent Minecraft CPU renderer without duplicating clips.
+    Automatically shards clips/episodes across ``DataLoader(num_workers=N)`` workers and
+    ``torch.distributed`` ranks, propagating ``total_workers=N`` so each DataLoader worker
+    sizes its JVM/llvmpipe thread and heap budgets for ``N`` concurrent workers.
     """
     try:
         import torch  # noqa: F401
     except ImportError as exc:  # pragma: no cover
         raise ImportError('PyTorch adapter requires torch: pip install "opencrafter[torch]"') from exc
 
-    # Resolve clips up front so spawned DataLoader workers never re-run QualityMain / scan.
-    dataset.prepare()
+    # Resolve clips/episodes up front so spawned DataLoader workers never re-run QualityMain / scan.
+    if hasattr(dataset, "prepare"):
+        dataset.prepare()
     return _make_torch_iterable_dataset(
         dataset=dataset,
         channels_first=channels_first,
@@ -142,7 +215,7 @@ class _TorchDatasetState:
 
     def __init__(
         self,
-        dataset: PacketDataset,
+        dataset: Any,
         channels_first: bool,
         include_meta: bool,
         rank: int | None,
@@ -167,7 +240,7 @@ def _rebuild_torch_dataset(state: _TorchDatasetState) -> Any:
 
 def _make_torch_iterable_dataset(
     *,
-    dataset: PacketDataset,
+    dataset: Any,
     channels_first: bool,
     include_meta: bool,
     rank: int | None,
@@ -199,19 +272,36 @@ def _make_torch_iterable_dataset(
             if worker_info is not None:
                 global_index = r * worker_info.num_workers + worker_info.id
                 total_shards = w * worker_info.num_workers
-                # Inside a DataLoader worker process, default to 1 MC worker per Python worker.
-                sharded = self.dataset.shard(global_index, total_shards, workers=1)
+                # Inside a DataLoader worker process, run 1 MC worker per Python worker
+                # while sizing JVM/llvmpipe threads and heap for all num_workers peers on this host.
+                sharded = self.dataset.shard(
+                    global_index,
+                    total_shards,
+                    workers=1,
+                    total_workers=worker_info.num_workers,
+                )
             elif w > 1:
                 sharded = self.dataset.shard(r, w)
             else:
                 sharded = self.dataset
 
-            transpose = self.channels_first and not self.dataset.channels_first
+            src_cf = bool(getattr(self.dataset, "channels_first", False))
+            stream_names: tuple[str, ...] | None = None
+            cfg = getattr(self.dataset, "config", None)
+            if cfg is not None and hasattr(cfg, "streams"):
+                stream_names = tuple(cfg.streams)
+            elif getattr(self.dataset, "streams", None) is not None:
+                stream_names = tuple(self.dataset.streams)
+
             for raw in sharded:
-                if isinstance(raw, (RenderedFrame, FrameWindow)):
-                    sample = raw.as_dict(channels_first=transpose, include_meta=self.include_meta)
-                elif isinstance(raw, dict):
-                    sample = dict(raw)
+                if isinstance(raw, (RenderedFrame, FrameWindow, dict)) or hasattr(raw, "as_dict"):
+                    sample = _adapt_sample(
+                        raw,
+                        src_channels_first=src_cf,
+                        dst_channels_first=self.channels_first,
+                        include_meta=self.include_meta,
+                        stream_names=stream_names,
+                    )
                 else:
                     yield raw
                     continue
@@ -228,45 +318,57 @@ def _make_torch_iterable_dataset(
 
 
 def to_tf_dataset(
-    dataset: PacketDataset,
+    dataset: Any,
     *,
     channels_first: bool = False,
     include_meta: bool = False,
 ) -> Any:
-    """Returns a ``tf.data.Dataset`` backed by ``dataset`` with static ``tf.TensorSpec`` shapes."""
+    """Returns a ``tf.data.Dataset`` backed by ``dataset`` with static ``tf.TensorSpec`` signatures."""
     try:
         import tensorflow as tf
     except ImportError as exc:  # pragma: no cover
         raise ImportError('TensorFlow adapter requires tensorflow: pip install "opencrafter[tensorflow]"') from exc
 
-    cfg = dataset.config
+    streams, height, width = _dataset_stream_schema(dataset)
+    window_size = getattr(dataset, "window_size", None)
     signature: dict[str, Any] = {}
-    for stream in cfg.streams:
+    for stream in streams:
         dtype_name, channels = STREAM_SPECS[stream]
         tf_dtype = getattr(tf, dtype_name)
-        spatial = (channels, cfg.height, cfg.width) if channels_first else (cfg.height, cfg.width, channels)
-        shape = (dataset.window_size, *spatial) if dataset.window_size is not None else spatial
+        spatial = (channels, height, width) if channels_first else (height, width, channels)
+        shape = (window_size, *spatial) if window_size is not None else spatial
         signature[stream] = tf.TensorSpec(shape=shape, dtype=tf_dtype)
 
     if include_meta:
+        signature["episode_id"] = tf.TensorSpec(shape=(), dtype=tf.string)
         signature["meta_json"] = tf.TensorSpec(shape=(), dtype=tf.string)
+        signature["labels_json"] = tf.TensorSpec(shape=(), dtype=tf.string)
 
-    transpose = channels_first and not dataset.channels_first
+    src_cf = bool(getattr(dataset, "channels_first", False))
 
     def generator() -> Iterator[dict[str, Any]]:
         for raw in dataset:
-            item = _to_plain_dict(raw, channels_first=transpose, include_meta=include_meta)
-            row: dict[str, Any] = {stream: item[stream] for stream in cfg.streams}
+            item = _adapt_sample(
+                raw,
+                src_channels_first=src_cf,
+                dst_channels_first=channels_first,
+                include_meta=include_meta,
+                stream_names=streams,
+            )
+            row: dict[str, Any] = {stream: item[stream] for stream in streams}
             if include_meta:
-                meta_obj = item.get("metas") if dataset.window_size is not None else item.get("meta")
+                meta_obj = item.get("metas") if window_size is not None else item.get("meta")
+                label_obj = item.get("labels") if window_size is not None else item.get("label")
+                row["episode_id"] = str(item.get("episode_id", "")).encode("utf-8")
                 row["meta_json"] = json.dumps(meta_obj).encode("utf-8")
+                row["labels_json"] = json.dumps(label_obj).encode("utf-8")
             yield row
 
     return tf.data.Dataset.from_generator(generator, output_signature=signature)
 
 
 def to_hf_dataset(
-    dataset: PacketDataset,
+    dataset: Any,
     *,
     channels_first: bool = False,
     include_meta: bool = True,
@@ -277,10 +379,18 @@ def to_hf_dataset(
     except ImportError as exc:  # pragma: no cover
         raise ImportError('HuggingFace adapter requires datasets: pip install "opencrafter[hf]"') from exc
 
-    transpose = channels_first and not dataset.channels_first
+    src_cf = bool(getattr(dataset, "channels_first", False))
+    cfg = getattr(dataset, "config", None)
+    stream_names = tuple(cfg.streams) if (cfg is not None and hasattr(cfg, "streams")) else getattr(dataset, "streams", None)
 
     def generator() -> Iterator[dict[str, Any]]:
         for raw in dataset:
-            yield _to_plain_dict(raw, channels_first=transpose, include_meta=include_meta)
+            yield _adapt_sample(
+                raw,
+                src_channels_first=src_cf,
+                dst_channels_first=channels_first,
+                include_meta=include_meta,
+                stream_names=stream_names,
+            )
 
     return HfIterableDataset.from_generator(generator)

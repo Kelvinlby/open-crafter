@@ -17,6 +17,7 @@ black where nothing was rendered, grey on the HUD).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import shutil
 import subprocess
 from pathlib import Path
@@ -102,36 +103,40 @@ def render(episode_dir: str | Path, output: str | Path, step: int = 24, alpha: f
     """Writes the side-by-side video; returns the number of frames."""
     if shutil.which("ffmpeg") is None:
         raise RuntimeError("ffmpeg is needed")
-    ep = Episode(episode_dir)
-    flow = ep.stream("optical_flow")
-    occluded = _optional_stream(ep, "flow_occluded")
-    depth = _optional_stream(ep, "depth")
-    width, height = ep.info["config"]["width"], ep.info["config"]["height"]
-    panels = 3 if depth is not None else 2
-    command = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width * panels}x{height}",
-               "-framerate", str(ep.fps), "-i", "-",
-               "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
-               "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-               *_video_encoder(), "-movflags", "+faststart", str(output)]
-    frames = 0
-    with subprocess.Popen(command, stdin=subprocess.PIPE) as ffmpeg:
-        for index, rgb in enumerate(ep.rgb_frames()):
-            if index >= len(flow):
-                break
-            left = rgb.copy()
-            right = draw_arrows(rgb, flow[index], occluded[index] if occluded is not None else None, step, alpha)
-            _label(left, "RGB")
-            _label(right, "RGB + optical flow")
-            images = [left, right]
-            if depth is not None:
-                images.append(colour_depth(depth[index]))
-                _label(images[-1], "depth (log)")
-            ffmpeg.stdin.write(np.ascontiguousarray(np.hstack(images)).tobytes())
-            frames += 1
-        ffmpeg.stdin.close()
-    if ffmpeg.returncode != 0:
-        raise RuntimeError(f"ffmpeg failed with exit code {ffmpeg.returncode}")
-    return frames
+    with contextlib.ExitStack() as stack:
+        ep = stack.enter_context(Episode(episode_dir))
+        flow = stack.enter_context(ep.stream("optical_flow"))
+        occluded_stream = _optional_stream(ep, "flow_occluded")
+        occluded = stack.enter_context(occluded_stream) if occluded_stream is not None else None
+        depth_stream = _optional_stream(ep, "depth")
+        depth = stack.enter_context(depth_stream) if depth_stream is not None else None
+        width, height = ep.width, ep.height
+        panels = 3 if depth is not None else 2
+        command = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width * panels}x{height}",
+                   "-framerate", str(ep.fps), "-i", "-",
+                   "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+                   "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+                   *_video_encoder(), "-movflags", "+faststart", str(output)]
+        frames = 0
+        with subprocess.Popen(command, stdin=subprocess.PIPE) as ffmpeg:
+            assert ffmpeg.stdin is not None
+            for index, rgb in enumerate(ep.rgb_frames()):
+                if index >= len(flow):
+                    break
+                left = rgb.copy()
+                right = draw_arrows(rgb, flow[index], occluded[index] if occluded is not None else None, step, alpha)
+                _label(left, "RGB")
+                _label(right, "RGB + optical flow")
+                images = [left, right]
+                if depth is not None:
+                    images.append(colour_depth(depth[index]))
+                    _label(images[-1], "depth (log)")
+                ffmpeg.stdin.write(np.ascontiguousarray(np.hstack(images)).tobytes())
+                frames += 1
+            ffmpeg.stdin.close()
+        if ffmpeg.returncode != 0:
+            raise RuntimeError(f"ffmpeg failed with exit code {ffmpeg.returncode}")
+        return frames
 
 
 def main() -> None:

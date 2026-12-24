@@ -1,17 +1,15 @@
-"""Clip discovery, packet quality filtering, gameplay labeling and pre-render span slicing."""
+"""Pure clip and gameplay-label data structures, manifest I/O and filtering helpers."""
 
 from __future__ import annotations
 
 import bisect
 import gzip
 import json
-import tempfile
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Sequence
 
-from .config import FilterConfig, coerce_paths
-from .runtime import JavaRuntime, LaunchSpec, resolve_launch_spec
+from .config import FilterConfig
 
 _MICROS_PER_SECOND = 1_000_000
 
@@ -42,17 +40,22 @@ class LabelSpan:
 
 @dataclass(frozen=True)
 class ClipLabels:
-    """All time-aligned label spans covering one clip."""
+    """All time-aligned label spans covering one clip, with O(log S) zero-allocation lookup."""
 
     dominant: str
     supported_micros: int
     spans: tuple[LabelSpan, ...]
+    _starts: tuple[int, ...] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.spans, tuple):
+            object.__setattr__(self, "spans", tuple(self.spans))
+        object.__setattr__(self, "_starts", tuple(s.start_micros for s in self.spans))
 
     def label_at(self, recording_micros: int) -> LabelSpan | None:
         if not self.spans:
             return None
-        starts = [s.start_micros for s in self.spans]
-        idx = bisect.bisect_right(starts, recording_micros) - 1
+        idx = bisect.bisect_right(self._starts, recording_micros) - 1
         if 0 <= idx < len(self.spans):
             span = self.spans[idx]
             if span.start_micros <= recording_micros < span.end_micros:
@@ -99,7 +102,7 @@ class Clip:
     def sliced(self, start_micros: int, end_micros: int) -> Clip:
         if end_micros <= start_micros:
             raise ValueError(f"invalid clip slice [{start_micros}, {end_micros})")
-        base = _base_name(Path(self.source))
+        base = base_recording_name(Path(self.source))
         sub_labels = _slice_labels(self.labels, start_micros, end_micros) if self.labels else None
         return replace(
             self,
@@ -111,7 +114,7 @@ class Clip:
         )
 
 
-def _base_name(path: Path) -> str:
+def base_recording_name(path: Path) -> str:
     name = path.name
     for ext in (".tar", ".mcrec.part", ".mcrec", ".part"):
         if name.endswith(ext):
@@ -155,7 +158,7 @@ def load_clips_jsonl(path: str | Path) -> list[Clip]:
             source = str((manifest.parent / row["source"]).resolve())
             start = int(row["startMicros"])
             end = int(row["endMicros"])
-            base = _base_name(Path(source))
+            base = base_recording_name(Path(source))
             clips.append(
                 Clip(
                     source=source,
@@ -167,6 +170,22 @@ def load_clips_jsonl(path: str | Path) -> list[Clip]:
                 )
             )
     return clips
+
+
+def write_clips_jsonl(clips: Sequence[Clip], path: str | Path) -> Path:
+    """Writes clips with intervals and connection ids to a ``clips.jsonl`` manifest."""
+    target = Path(path).resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("w", encoding="utf-8") as handle:
+        for clip in clips:
+            row = clip.to_java_clip()
+            if row is None:
+                raise ValueError(
+                    f"clip {clip.name!r} ({clip.source}) is missing connection/start_micros/end_micros "
+                    "and cannot be written to clips.jsonl"
+                )
+            handle.write(json.dumps(row, separators=(",", ":")) + "\n")
+    return target
 
 
 def load_labels_jsonl_gz(path: str | Path) -> dict[tuple[str, str, int, int], ClipLabels]:
@@ -267,113 +286,10 @@ def apply_clip_filters(clips: Sequence[Clip], filt: FilterConfig | None) -> list
     return expanded
 
 
-def filter_recordings(
-    packets: str | Path,
-    output_dir: str | Path,
-    *,
-    cache_dir: str | Path | None = None,
-    workers: int = 2,
-    launch_spec: str | Path | LaunchSpec | None = None,
-    project_dir: str | Path | None = None,
-) -> Path:
-    """Runs the Java offline 26.3 packet quality filter and returns the generated ``clips.jsonl``."""
-    runtime = JavaRuntime(resolve_launch_spec(launch_spec, project_dir))
-    return runtime.filter_recordings(
-        Path(packets),
-        Path(output_dir),
-        cache_dir=Path(cache_dir) if cache_dir is not None else None,
-        workers=workers,
-    )
+def __getattr__(name: str) -> Any:
+    """Backward-compatible lazy forwarding for pipeline functions previously defined here."""
+    if name in ("filter_recordings", "label_recordings", "resolve_clips"):
+        from . import pipeline
 
-
-def label_recordings(
-    clips_jsonl: str | Path,
-    output_dir: str | Path,
-    *,
-    launch_spec: str | Path | LaunchSpec | None = None,
-    project_dir: str | Path | None = None,
-) -> Path:
-    """Runs the Java gameplay labeler on a ``clips.jsonl`` manifest and returns ``labels.jsonl.gz``."""
-    runtime = JavaRuntime(resolve_launch_spec(launch_spec, project_dir))
-    return runtime.label_recordings(Path(clips_jsonl), Path(output_dir))
-
-
-def resolve_clips(
-    packets: str | Path | Sequence[str | Path],
-    *,
-    filter_config: FilterConfig | None = None,
-    runtime: JavaRuntime,
-    work_dir: Path,
-) -> list[Clip]:
-    """Resolves packet inputs into filtered, optionally labeled ``Clip`` objects."""
-    paths = coerce_paths(packets)
-    clips: list[Clip] = []
-    manifests_to_label: list[Path] = []
-    scan_paths: list[Path] = []
-
-    for path in paths:
-        resolved = path.expanduser().resolve()
-        if resolved.suffix == ".jsonl" and resolved.is_file():
-            clips.extend(load_clips_jsonl(resolved))
-            manifests_to_label.append(resolved)
-        elif (
-            filter_config is not None
-            and filter_config.quality
-            and resolved.is_dir()
-            and not (resolved / "session.json").is_file()
-        ):
-            out_dir = _fresh_filter_dir(filter_config.output_dir, work_dir, resolved.name)
-            cache = Path(filter_config.cache_dir).expanduser().resolve() if filter_config.cache_dir else (work_dir / "filter-cache")
-            manifest = runtime.filter_recordings(resolved, out_dir, cache_dir=cache, workers=filter_config.workers)
-            clips.extend(load_clips_jsonl(manifest))
-            manifests_to_label.append(manifest)
-        else:
-            scan_paths.append(resolved)
-
-    if scan_paths:
-        for row in runtime.scan_inputs(scan_paths):
-            if "error" in row:
-                continue
-            clip_obj = row.get("clip")
-            clips.append(
-                Clip(
-                    source=row["path"],
-                    name=row["name"],
-                    connection=clip_obj["connection"] if clip_obj else row.get("connectionId"),
-                    start_micros=int(clip_obj["startMicros"]) if clip_obj else None,
-                    end_micros=int(clip_obj["endMicros"]) if clip_obj else None,
-                    duration_seconds=row.get("durationSeconds"),
-                    protocol_version=row.get("protocolVersion"),
-                    minecraft_version=row.get("minecraftVersion"),
-                    player_name=row.get("playerName"),
-                    needs_translation=bool(row.get("needsTranslation", False)),
-                )
-            )
-
-    if filter_config is not None:
-        labels_by_key: dict[tuple[str, str, int, int], ClipLabels] = {}
-        if filter_config.labels_path is not None:
-            labels_by_key.update(load_labels_jsonl_gz(filter_config.labels_path))
-        elif filter_config.label or filter_config.allowed_labels is not None or filter_config.supported_only:
-            for idx, manifest in enumerate(manifests_to_label):
-                lbl_dir = work_dir / f"labels-{idx}-{next(tempfile._get_candidate_names())}"
-                lbl_path = runtime.label_recordings(manifest, lbl_dir)
-                labels_by_key.update(load_labels_jsonl_gz(lbl_path))
-        if labels_by_key:
-            clips = attach_labels(clips, labels_by_key)
-
-    return apply_clip_filters(clips, filter_config)
-
-
-def _fresh_filter_dir(configured: str | Path | None, work_dir: Path, stem: str) -> Path:
-    if configured is not None:
-        target = Path(configured).expanduser().resolve()
-        if not target.exists():
-            return target
-        # QualityMain requires a fresh non-existent output folder.
-        if (target / "clips.jsonl").is_file():
-            # Reuse existing snapshot? Only if user pointed directly at clips.jsonl; otherwise create unique child.
-            return target / f"snapshot-{next(tempfile._get_candidate_names())}"
-        return target / f"snapshot-{next(tempfile._get_candidate_names())}"
-    work_dir.mkdir(parents=True, exist_ok=True)
-    return work_dir / f"filtered-{stem}-{next(tempfile._get_candidate_names())}"
+        return getattr(pipeline, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

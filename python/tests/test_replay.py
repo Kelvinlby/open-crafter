@@ -59,8 +59,6 @@ def _encode_frame_payload(
     streams: dict[str, np.ndarray],
 ) -> bytes:
     meta_bytes = json.dumps(meta).encode("utf-8")
-    parts = [struct.pack(">qqIH", frame_index, capture_nanos, len(meta_bytes), len(streams))]
-    # Wait: pack header in exact wire order (frame_index, capture_nanos, meta_len, meta_bytes, stream_count)
     parts = [struct.pack(">qqI", frame_index, capture_nanos, len(meta_bytes)), meta_bytes, struct.pack(">H", len(streams))]
     for name, array in streams.items():
         name_b = name.encode("utf-8")

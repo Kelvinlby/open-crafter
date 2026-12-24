@@ -3,20 +3,19 @@
 from __future__ import annotations
 
 import logging
-import os
-import queue
 import random
 import shutil
 import tempfile
 import threading
 from collections import deque
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, Mapping, Sequence
 
-import numpy as np
-
-from .clips import Clip, resolve_clips
+from .adapters import iter_batches as _iter_batches
+from .adapters import to_hf_dataset as _to_hf_dataset
+from .adapters import to_tf_dataset as _to_tf_dataset
+from .adapters import to_torch_dataset as _to_torch_dataset
+from .clips import Clip
 from .config import (
     FilterConfig,
     PreprocessConfig,
@@ -24,46 +23,16 @@ from .config import (
     coerce_paths,
     coerce_replay_config,
 )
+from .models import FrameWindow, RenderedFrame, build_window, transpose_item
+from .pipeline import resolve_clips
+from .pool import default_worker_count, run_worker_pool
 from .runtime import JavaRuntime, LaunchSpec, resolve_launch_spec
-from .worker import RenderedEpisode, RenderedFrame, ReplayWorker, ReplayWorkerError
+from .worker import RenderedEpisode, ReplayWorker, ReplayWorkerError
+
+__all__ = ["FrameWindow", "PacketDataset"]
 
 _LOGGER = logging.getLogger(__name__)
 _MICROS_PER_SECOND = 1_000_000
-
-
-@dataclass
-class FrameWindow:
-    """A contiguous temporal window of ``T`` consecutive rendered frames from one episode."""
-
-    streams: dict[str, np.ndarray]
-    metas: list[dict[str, Any]]
-    labels: list[dict[str, Any] | None]
-    episode_id: str
-    start_frame: int
-    frame_indices: list[int]
-    clip: Clip | None = None
-
-    def __len__(self) -> int:
-        return len(self.metas)
-
-    def __getitem__(self, name: str) -> np.ndarray:
-        return self.streams[name]
-
-    def __contains__(self, name: str) -> bool:
-        return name in self.streams
-
-    def as_dict(self, *, channels_first: bool = False, include_meta: bool = True) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        for name, array in self.streams.items():
-            out[name] = np.ascontiguousarray(np.transpose(array, (0, 3, 1, 2))) if channels_first else array
-        out["episode_id"] = self.episode_id
-        out["start_frame"] = self.start_frame
-        out["frame_indices"] = self.frame_indices
-        if any(lbl is not None for lbl in self.labels):
-            out["labels"] = self.labels
-        if include_meta:
-            out["metas"] = self.metas
-        return out
 
 
 class PacketDataset:
@@ -96,6 +65,7 @@ class PacketDataset:
         seed: int = 0,
         epoch: int = 0,
         workers: int | None = None,
+        total_workers: int | None = None,
         prefetch_size: int | None = None,
         on_error: Literal["skip", "raise"] = "skip",
         launch_spec: str | Path | LaunchSpec | None = None,
@@ -119,6 +89,8 @@ class PacketDataset:
             raise ValueError("max_frames_per_clip must be >= 1")
         if workers is not None and workers < 1:
             raise ValueError("workers must be >= 1")
+        if total_workers is not None and total_workers < 1:
+            raise ValueError("total_workers must be >= 1")
         if prefetch_size is not None and prefetch_size < 1:
             raise ValueError("prefetch_size must be >= 1")
         if on_error not in ("skip", "raise"):
@@ -136,6 +108,7 @@ class PacketDataset:
         self.seed = seed
         self.epoch = epoch
         self.workers = workers
+        self.total_workers = total_workers
         self.prefetch_size = prefetch_size
         self.on_error = on_error
         self.launch_spec = launch_spec
@@ -176,12 +149,20 @@ class PacketDataset:
         """Sets the epoch index used to seed deterministic per-epoch shuffling and random crops."""
         self.epoch = int(epoch)
 
-    def shard(self, index: int, count: int, *, workers: int | None = None) -> PacketDataset:
+    def shard(
+        self,
+        index: int,
+        count: int,
+        *,
+        workers: int | None = None,
+        total_workers: int | None = None,
+    ) -> PacketDataset:
         """Returns a sharded view over ``clips[index::count]`` for multi-worker / distributed loading."""
         if count < 1 or not (0 <= index < count):
             raise ValueError(f"invalid shard {index}/{count}")
         clips = self._ordered_clips()
         sharded = tuple(clips[index::count])
+        effective_total = total_workers if total_workers is not None else self.total_workers
         return PacketDataset(
             self.packets,
             self.profile,
@@ -199,6 +180,7 @@ class PacketDataset:
             seed=self.seed + index + 1,
             epoch=self.epoch,
             workers=self.workers if workers is None else workers,
+            total_workers=effective_total,
             prefetch_size=self.prefetch_size,
             on_error=self.on_error,
             launch_spec=self.launch_spec,
@@ -217,7 +199,8 @@ class PacketDataset:
         if not clips:
             return
         rng = random.Random(self.seed + self.epoch * 1_000_003)
-        worker = self._make_worker(0)
+        pool_workers = max(1, self.total_workers or 1)
+        worker = self._make_worker(0, pool_workers=pool_workers)
         try:
             for clip in clips:
                 cropped = self._maybe_crop(clip, rng)
@@ -239,17 +222,27 @@ class PacketDataset:
             return
         runtime = self._shared_runtime()
         effective_workers = self._resolve_worker_count(runtime, len(clips))
+        pool_workers = max(effective_workers, self.total_workers or effective_workers)
         if effective_workers == 1:
-            yield from self._iter_single_worker(clips, worker_id=0, runtime=runtime, pool_workers=1)
+            yield from self._iter_single_worker(clips, worker_id=0, runtime=runtime, pool_workers=pool_workers)
         else:
-            yield from self._iter_multi_worker(clips, effective_workers=effective_workers, runtime=runtime)
+            yield from run_worker_pool(
+                clips,
+                effective_workers=effective_workers,
+                prefetch_size=self.prefetch_size,
+                worker_iter_fn=lambda wid, shard_clips, stop_event: self._iter_single_worker(
+                    shard_clips,
+                    worker_id=wid,
+                    runtime=runtime,
+                    pool_workers=pool_workers,
+                    stop_event=stop_event,
+                ),
+            )
 
     def iter_batches(self, batch_size: int, *, drop_last: bool = False) -> Iterator[dict[str, Any]]:
         """Yields collated NumPy batches ``(B, ...)`` suitable for JAX, Flax or custom loops."""
-        from .adapters import iter_batches
-
         # self.__iter__() already applies self.channels_first; avoid transposing twice.
-        return iter_batches(
+        return _iter_batches(
             self,
             batch_size=batch_size,
             drop_last=drop_last,
@@ -266,9 +259,7 @@ class PacketDataset:
         world_size: int | None = None,
     ) -> Any:
         """Wraps this dataset as a picklable ``torch.utils.data.IterableDataset``."""
-        from .adapters import to_torch_dataset
-
-        return to_torch_dataset(
+        return _to_torch_dataset(
             self,
             channels_first=self.channels_first if channels_first is None else channels_first,
             include_meta=self.include_meta if include_meta is None else include_meta,
@@ -283,9 +274,7 @@ class PacketDataset:
         include_meta: bool = False,
     ) -> Any:
         """Wraps this dataset as a ``tf.data.Dataset`` with typed ``TensorSpec`` signatures."""
-        from .adapters import to_tf_dataset
-
-        return to_tf_dataset(
+        return _to_tf_dataset(
             self,
             channels_first=self.channels_first if channels_first is None else channels_first,
             include_meta=include_meta,
@@ -298,9 +287,7 @@ class PacketDataset:
         include_meta: bool | None = None,
     ) -> Any:
         """Wraps this dataset as a HuggingFace ``datasets.IterableDataset``."""
-        from .adapters import to_hf_dataset
-
-        return to_hf_dataset(
+        return _to_hf_dataset(
             self,
             channels_first=self.channels_first if channels_first is None else channels_first,
             include_meta=self.include_meta if include_meta is None else include_meta,
@@ -349,7 +336,7 @@ class PacketDataset:
         if runtime is None:
             return 1
         device = runtime.resolve_device(self.config.effective_gpu_request)
-        auto = _default_worker_count(device.get("kind", "cpu"))
+        auto = default_worker_count(device.get("kind", "cpu"))
         return min(auto, clip_count)
 
     def _make_worker(
@@ -437,7 +424,7 @@ class PacketDataset:
                 continue
             buf.append(frame)
             if len(buf) == size:
-                window = _build_window(list(buf))
+                window = build_window(list(buf))
                 yield self._format_sample(window)
                 for _ in range(min(stride, len(buf))):
                     buf.popleft()
@@ -447,137 +434,9 @@ class PacketDataset:
         if self.as_dict:
             sample = item.as_dict(channels_first=self.channels_first, include_meta=self.include_meta)
         elif self.channels_first:
-            sample = _transpose_item(item)
+            sample = transpose_item(item, to_channels_first=True)
         else:
             sample = item
         if self.transform is not None:
             return self.transform(sample)
         return sample
-
-    def _iter_multi_worker(
-        self,
-        clips: Sequence[Clip],
-        *,
-        effective_workers: int,
-        runtime: JavaRuntime | None,
-    ) -> Iterator[Any]:
-        num_workers = min(effective_workers, len(clips))
-        queue_size = self.prefetch_size if self.prefetch_size is not None else max(16, num_workers * 4)
-        out_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=queue_size)
-        stop_event = threading.Event()
-        threads: list[threading.Thread] = []
-
-        def run_worker(wid: int, shard_clips: list[Clip]) -> None:
-            try:
-                for sample in self._iter_single_worker(
-                    shard_clips,
-                    worker_id=wid,
-                    runtime=runtime,
-                    pool_workers=num_workers,
-                    stop_event=stop_event,
-                ):
-                    while not stop_event.is_set():
-                        try:
-                            out_queue.put(("item", sample), timeout=0.1)
-                            break
-                        except queue.Full:
-                            continue
-                    if stop_event.is_set():
-                        break
-            except BaseException as exc:
-                while not stop_event.is_set():
-                    try:
-                        out_queue.put(("error", exc), timeout=0.1)
-                        break
-                    except queue.Full:
-                        continue
-            finally:
-                out_queue.put(("done", wid))
-
-        for wid in range(num_workers):
-            shard_clips = list(clips[wid::num_workers])
-            t = threading.Thread(target=run_worker, args=(wid, shard_clips), name=f"opencrafter-replay-{wid}", daemon=True)
-            t.start()
-            threads.append(t)
-
-        remaining = num_workers
-        try:
-            while remaining > 0:
-                kind, payload = out_queue.get()
-                if kind == "item":
-                    yield payload
-                elif kind == "error":
-                    stop_event.set()
-                    raise payload
-                elif kind == "done":
-                    remaining -= 1
-        finally:
-            stop_event.set()
-            # Drain any items blocking worker put() calls so threads exit promptly.
-            for t in threads:
-                while t.is_alive():
-                    try:
-                        out_queue.get_nowait()
-                    except queue.Empty:
-                        t.join(timeout=0.05)
-
-
-def _available_ram_gib() -> float:
-    try:
-        with open("/proc/meminfo", "r", encoding="utf-8") as handle:
-            for line in handle:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) / (1024 * 1024)
-    except OSError:
-        pass
-    return 64.0
-
-
-def _default_worker_count(device_kind: str) -> int:
-    cpus = os.cpu_count() or 4
-    ram_cap = max(1, int(_available_ram_gib() // 3.5))
-    if device_kind == "cpu":
-        # Empirically optimal on 32t Ryzen 9 9950X: cpus//4 workers x 4 llvmpipe threads matches
-        # 16-worker sustained throughput (~50 fps with flow) at 42% faster startup and half the RAM.
-        return max(1, min(12, cpus // 4, ram_cap))
-    if device_kind == "integrated":
-        # Empirically optimal across Ryzen 5 9600X (12t -> 3w, ~76 fps) and Ryzen 9 9950X
-        # (32t -> 8w, ~41 fps with Iris shaders / 89-105 fps Sodium no-shaders).
-        return max(1, min(8, cpus // 4, ram_cap))
-    return max(1, min(8, cpus // 3, ram_cap))
-
-
-def _build_window(frames: list[RenderedFrame]) -> FrameWindow:
-    stream_names = list(frames[0].streams.keys())
-    stacked = {name: np.stack([f.streams[name] for f in frames], axis=0) for name in stream_names}
-    return FrameWindow(
-        streams=stacked,
-        metas=[f.meta for f in frames],
-        labels=[f.label for f in frames],
-        episode_id=frames[0].episode_id,
-        start_frame=frames[0].index,
-        frame_indices=[f.index for f in frames],
-        clip=frames[0].clip,
-    )
-
-
-def _transpose_item(item: RenderedFrame | FrameWindow) -> RenderedFrame | FrameWindow:
-    if isinstance(item, RenderedFrame):
-        return RenderedFrame(
-            index=item.index,
-            capture_nanos=item.capture_nanos,
-            streams={k: np.ascontiguousarray(np.transpose(v, (2, 0, 1))) for k, v in item.streams.items()},
-            meta=item.meta,
-            episode_id=item.episode_id,
-            clip=item.clip,
-            label=item.label,
-        )
-    return FrameWindow(
-        streams={k: np.ascontiguousarray(np.transpose(v, (0, 3, 1, 2))) for k, v in item.streams.items()},
-        metas=item.metas,
-        labels=item.labels,
-        episode_id=item.episode_id,
-        start_frame=item.start_frame,
-        frame_indices=item.frame_indices,
-        clip=item.clip,
-    )

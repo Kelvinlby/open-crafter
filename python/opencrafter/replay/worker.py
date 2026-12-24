@@ -13,7 +13,6 @@ import socket
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -21,6 +20,9 @@ import numpy as np
 
 from .clips import Clip
 from .config import PreprocessConfig, ReplayConfig, coerce_replay_config
+from .models import RenderedFrame
+from .pool import effective_jvm_max_heap, effective_jvm_threads, effective_render_threads
+from .profile import prepare_worker_profile
 from .protocol import (
     MSG_EPISODE_END,
     MSG_EPISODE_START,
@@ -34,96 +36,21 @@ from .protocol import (
 )
 from .runtime import JavaRuntime, LaunchSpec, resolve_launch_spec
 
+__all__ = [
+    "RenderedEpisode",
+    "RenderedFrame",
+    "ReplayWorker",
+    "ReplayWorkerError",
+    "prepare_worker_profile",
+]
+
 _LOGGER = logging.getLogger(__name__)
 _XVFB_TRIGGER = "Failed to create window surface: VK_EXT_headless_surface"
 _LOG_TAIL_BYTES = 32 * 1024
-_PROFILE_SKIPPED = frozenset({"saves", "logs", "crash-reports", "screenshots", "debug", "downloads", "command_history.txt"})
-_PROFILE_LINKED = frozenset({"mods", "shaderpacks", "resourcepacks", "resources"})
-
-
-def prepare_worker_profile(
-    profile: Path,
-    target: Path,
-    backend: str = "profile",
-    *,
-    data_version: int | None = None,
-) -> Path:
-    """Fast pure-Python mirror of Java ``WorkerProfile.prepare`` (no JVM spawn per worker)."""
-    if target.exists() or target.is_symlink():
-        shutil.rmtree(target, ignore_errors=True)
-    tmp = target.with_name(target.name + ".tmp")
-    if tmp.exists() or tmp.is_symlink():
-        shutil.rmtree(tmp, ignore_errors=True)
-    tmp.mkdir(parents=True, exist_ok=True)
-    if profile.is_dir():
-        for entry in profile.iterdir():
-            name = entry.name
-            if name in _PROFILE_SKIPPED:
-                continue
-            dst = tmp / name
-            if name in _PROFILE_LINKED:
-                dst.symlink_to(entry.resolve())
-            elif entry.is_dir():
-                shutil.copytree(entry, dst, symlinks=True)
-            else:
-                shutil.copy2(entry, dst)
-    _patch_options_txt(tmp / "options.txt", backend, data_version=data_version)
-    tmp.rename(target)
-    return target
-
-
-def _patch_options_txt(options_path: Path, backend: str, *, data_version: int | None = None) -> None:
-    lines = options_path.read_text(encoding="utf-8").splitlines() if options_path.is_file() else []
-    drop_prefixes = ("fullscreen:", "onboardAccessibility:", "overrideWidth:", "overrideHeight:")
-    lines = [ln for ln in lines if not ln.startswith(drop_prefixes)]
-    lines.append("fullscreen:false")
-    lines.append("onboardAccessibility:false")
-    if backend != "profile":
-        lines = [ln for ln in lines if not ln.startswith("preferredGraphicsBackend:")]
-        if data_version is not None and not any(ln.startswith("version:") for ln in lines):
-            lines.insert(0, f"version:{data_version}")
-        lines.append(f'preferredGraphicsBackend:"{backend}"')
-    options_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 class ReplayWorkerError(RuntimeError):
     """Raised when a streaming replay worker or replay job fails."""
-
-
-@dataclass
-class RenderedFrame:
-    """One frame rendered on the fly from a packet recording.
-
-    Access streams with ``frame["rgb"]``, ``frame["optical_flow"]``, ``frame["depth"]``,
-    ``frame["scene_flow"]`` or ``frame["flow_occluded"]``.
-    """
-
-    index: int
-    capture_nanos: int
-    streams: dict[str, np.ndarray]
-    meta: dict[str, Any]
-    episode_id: str
-    clip: Clip | None = None
-    label: dict[str, Any] | None = None
-
-    def __getitem__(self, name: str) -> np.ndarray:
-        return self.streams[name]
-
-    def __contains__(self, name: str) -> bool:
-        return name in self.streams
-
-    def as_dict(self, *, channels_first: bool = False, include_meta: bool = True) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        for name, array in self.streams.items():
-            out[name] = np.ascontiguousarray(np.transpose(array, (2, 0, 1))) if channels_first else array
-        out["frame_index"] = self.index
-        out["capture_nanos"] = self.capture_nanos
-        out["episode_id"] = self.episode_id
-        if self.label is not None:
-            out["label"] = self.label
-        if include_meta:
-            out["meta"] = self.meta
-        return out
 
 
 class RenderedEpisode:
@@ -331,7 +258,8 @@ class ReplayWorker:
         self.startup_timeout = startup_timeout
         self.frame_timeout = frame_timeout
         self._pool_workers = max(1, pool_workers)
-        self._translation_cache_dir = Path(translation_cache_dir).expanduser().resolve() if translation_cache_dir else None
+        cache_dir = translation_cache_dir or self.config.via.cache_dir
+        self._translation_cache_dir = Path(cache_dir).expanduser().resolve() if cache_dir else None
 
         self._owns_work_dir = work_dir is None
         if work_dir is None:
@@ -344,6 +272,8 @@ class ReplayWorker:
         self._log_path = self._work_dir / "worker.log"
         self._display = self.config.display
         self._resolved_worker_gpu: str | None = None
+        spec = getattr(self.runtime, "spec", None)
+        self._native_protocol: int | None = getattr(spec, "protocol_version", None)
         self._process: subprocess.Popen[bytes] | None = None
         self._conn: StreamConnection | None = None
         self._ready_info: dict[str, Any] | None = None
@@ -366,6 +296,8 @@ class ReplayWorker:
 
         self._stop_process()
         device = self.runtime.resolve_device(self.config.effective_gpu_request)
+        if device.get("nativeProtocol") is not None:
+            self._native_protocol = int(device["nativeProtocol"])
         if not self._profile_prepared:
             prepare_worker_profile(
                 self.profile,
@@ -381,9 +313,14 @@ class ReplayWorker:
             # In default CPU-only mode (gpu=None), if an auto-detected iGPU fails to initialize,
             # seamlessly fall back to strict software CPU rendering (llvmpipe / Lavapipe).
             if self.config.gpu is None and device.get("kind") == "integrated":
-                _LOGGER.warning("Auto-selected iGPU (%s) failed; falling back to software CPU rendering: %s",
-                                device.get("pci") or device.get("node"), err)
+                _LOGGER.warning(
+                    "Auto-selected iGPU (%s) failed; falling back to software CPU rendering: %s",
+                    device.get("pci") or device.get("node"),
+                    err,
+                )
                 cpu_device = self.runtime.resolve_device("cpu")
+                if cpu_device.get("nativeProtocol") is not None:
+                    self._native_protocol = int(cpu_device["nativeProtocol"])
                 return self._launch_with_display_fallback(cpu_device)
             raise
 
@@ -412,8 +349,10 @@ class ReplayWorker:
         assert self._conn is not None
 
         clip = self._coerce_clip(recording)
-        effective = self.config if config is None and preprocess is None else coerce_replay_config(
-            config if config is not None else self.config, preprocess
+        effective = (
+            self.config
+            if config is None and preprocess is None
+            else coerce_replay_config(config if config is not None else self.config, preprocess)
         )
         if effective.width != self.config.width or effective.height != self.config.height:
             raise ValueError(
@@ -485,6 +424,7 @@ class ReplayWorker:
         if self._closed:
             return
         self._closed = True
+        atexit.unregister(self.close)
         self._stop_process()
         if self._owns_work_dir:
             shutil.rmtree(self._work_dir, ignore_errors=True)
@@ -522,22 +462,30 @@ class ReplayWorker:
             needs_translation=bool(row.get("needsTranslation", False)),
         )
 
+    def _needs_translation(self, clip: Clip) -> bool:
+        if clip.needs_translation:
+            return True
+        if clip.protocol_version is not None and self._native_protocol is not None:
+            return clip.protocol_version != self._native_protocol
+        return False
+
     def _ensure_native_recording(self, clip: Clip) -> tuple[Path, Path | None]:
         source = Path(clip.source)
-        if not clip.needs_translation and clip.protocol_version in (None, 777):
+        if not self._needs_translation(clip):
             return source, None
         digest = hashlib.sha256(str(source).encode("utf-8")).hexdigest()[:16]
         if self._translation_cache_dir is not None:
+            self._translation_cache_dir.mkdir(parents=True, exist_ok=True)
             target = self._translation_cache_dir / f"{digest}.mcrec"
             via_dir = self._translation_cache_dir / "via"
-            cleanup = None
-        else:
-            target = self._work_dir / "native" / f"{digest}.mcrec"
-            via_dir = self._work_dir / "via"
-            cleanup = target
-        result = self.runtime.translate_recording(source, target, via_dir)
+            playable, _ = self.runtime.translate_recording_cached(source, target, via_dir, via=self.config.via)
+            return playable, None
+
+        target = self._work_dir / "native" / f"{digest}.mcrec"
+        via_dir = self._work_dir / "via"
+        result = self.runtime.translate_recording(source, target, via_dir, via=self.config.via)
         playable = Path(result["playable"])
-        return playable, (cleanup if result.get("translated") else None)
+        return playable, (target if result.get("translated") else None)
 
     def _launch_once(self, display: str, device: dict[str, Any]) -> dict[str, Any]:
         sock_path = self._work_dir / "stream.sock"
@@ -555,7 +503,9 @@ class ReplayWorker:
 
         log_handle = self._log_path.open("ab")
         log_handle.write(
-            f"=== starting streaming worker ({display}, requested_gpu={self.config.effective_gpu_request}, resolved_gpu={worker_gpu})\n".encode("utf-8")
+            f"=== starting streaming worker ({display}, requested_gpu={self.config.effective_gpu_request}, resolved_gpu={worker_gpu})\n".encode(
+                "utf-8"
+            )
         )
         log_handle.flush()
         try:
@@ -613,30 +563,13 @@ class ReplayWorker:
                     )
 
     def _effective_jvm_threads(self) -> int | None:
-        if self.config.jvm_threads is not None:
-            return self.config.jvm_threads
-        cpus = os.cpu_count() or 4
-        # Keep ActiveProcessorCount >= 4 (when >= 4 CPUs exist) so Minecraft's Util.backgroundExecutor
-        # never collapses to 1 thread and starves/deadlocks modded resource reload, while preventing
-        # 32-thread GC/chunk-worker oversubscription across concurrent workers.
-        if cpus >= 4:
-            return 4
-        return None
+        return effective_jvm_threads(self.config.jvm_threads)
 
     def _effective_jvm_max_heap(self) -> str:
-        if self.config.jvm_max_heap is not None:
-            return self.config.jvm_max_heap
-        return "3g" if self._pool_workers >= 4 else "4g"
+        return effective_jvm_max_heap(self.config.jvm_max_heap, self._pool_workers)
 
     def _effective_render_threads(self, device: dict[str, Any]) -> int | None:
-        if device.get("kind") != "cpu":
-            return None
-        if self.config.render_threads is not None:
-            return self.config.render_threads
-        cpus = os.cpu_count() or 4
-        # Empirically tuned on 32t Ryzen 9 9950X: matching total llvmpipe threads to ~cpus avoids
-        # 32xN thread contention (+95% throughput at 8 workers).
-        return max(2, min(8, cpus // self._pool_workers))
+        return effective_render_threads(device, self.config.render_threads, self._pool_workers)
 
     def _build_command(self, display: str, endpoint: str, config_path: Path) -> list[str]:
         spec = self.runtime.spec

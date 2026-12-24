@@ -20,7 +20,7 @@ import mmap
 import os
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterator
 
 import msgpack
 import numpy as np
@@ -128,6 +128,28 @@ class Frame:
                      streams={name: array.copy() for name, array in self.streams.items()},
                      infos=self.infos, meta=self.meta, copied=True)
 
+    def as_dict(
+        self,
+        *,
+        rgb_3ch: bool = False,
+        channels_first: bool = False,
+        include_meta: bool = True,
+    ) -> dict[str, Any]:
+        """Returns a plain dictionary of stream arrays and scalar frame metadata.
+
+        When ``rgb_3ch=True``, slices an RGBA ``rgb`` stream ``(H, W, 4)`` down to ``(H, W, 3)``.
+        """
+        out: dict[str, Any] = {}
+        for name, array in self.streams.items():
+            arr = array[..., :3] if (rgb_3ch and name == "rgb" and array.ndim == 3 and array.shape[-1] == 4) else array
+            out[name] = np.ascontiguousarray(np.transpose(arr, (2, 0, 1))) if channels_first else arr
+        out["frame_index"] = self.index
+        out["capture_nanos"] = self.capture_nanos
+        out["seq"] = self.seq
+        if include_meta:
+            out["meta"] = self.meta
+        return out
+
     def __repr__(self) -> str:
         shapes = {name: array.shape for name, array in self.streams.items()}
         return f"Frame(index={self.index}, seq={self.seq}, streams={shapes})"
@@ -228,6 +250,22 @@ class FrameReader:
             if remaining is not None and remaining <= 0:
                 return None
             self._wait_for_commit(last, remaining)
+
+    def iter_frames(
+        self,
+        *,
+        max_frames: int | None = None,
+        timeout: float | None = None,
+        copy: bool = False,
+    ) -> Iterator[Frame]:
+        """Yields frames via ``wait_next`` until ``timeout`` expires or ``max_frames`` are yielded."""
+        count = 0
+        while max_frames is None or count < max_frames:
+            frame = self.wait_next(timeout=timeout, copy=copy)
+            if frame is None:
+                return
+            count += 1
+            yield frame
 
     def close(self) -> None:
         """Drops this reader's mapping (frames already handed out keep theirs alive)."""

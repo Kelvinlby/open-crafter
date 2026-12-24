@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "opencrafter"
 version = "0.0.0"  # set by the publish workflow
-description = "Backend client for the open-crafter Minecraft mod (control socket + shared-memory frames)"
+description = "Python client, encoder commander, episode reader, and ML dataloader library for open-crafter"
 readme = "README.md"
 license = "GPL-3.0-or-later"
 requires-python = ">=3.10"
@@ -13,6 +13,7 @@ classifiers = [
 	"Programming Language :: Python :: 3",
 	"Operating System :: OS Independent",
 	"Topic :: Games/Entertainment",
+	"Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
 	"msgpack>=1.0",
@@ -23,15 +24,23 @@ dependencies = [
 Homepage = "https://github.com/Kelvinlby/open-crafter"
 Source = "https://github.com/Kelvinlby/open-crafter/tree/main/python"
 
+[project.scripts]
+opencrafter = "opencrafter.cli:main"
+
 [project.optional-dependencies]
 # Reading episodes written by the recording encoder (opencrafter.episode).
 episodes = ["zstandard>=0.22"]
-# Side-by-side RGB / flow-arrow preview videos (python -m opencrafter.flowviz).
+# Side-by-side RGB / flow-arrow preview videos (opencrafter flowviz / python -m opencrafter.flowviz).
 flowviz = ["zstandard>=0.22", "opencv-python-headless>=4.8"]
-# Optional dataloader framework adapters for on-the-fly packet rendering (opencrafter.replay).
+# Optional dataloader framework adapters (opencrafter.replay & EncodedDataset).
 torch = ["torch>=2.0"]
 tensorflow = ["tensorflow>=2.15"]
 hf = ["datasets>=2.18"]
+# Test & development tools.
+dev = ["pytest>=8.0"]
 
 [tool.setuptools.packages.find]
 include = ["opencrafter*"]
+
+[tool.setuptools.package-data]
+opencrafter = ["py.typed"]

@@ -1,37 +1,86 @@
 # opencrafter
 
-Python client and dataset loader for [open-crafter](https://github.com/Kelvinlby/open-crafter), a
-Fabric mod for Minecraft that exposes the game to programs: vision streams (RGB, optical and scene
-flow, depth, ...) through shared memory, input, inventory and status over a local socket, reading
-pre-encoded episodes, and **on-the-fly rendering directly from packet recordings** into ML dataloaders.
+Python client, encoder commander, episode reader, and ML dataloader library for
+[open-crafter](https://github.com/Kelvinlby/open-crafter), a Fabric mod and packet-replay encoder
+for Minecraft.
 
 ```bash
-pip install opencrafter                # live game client + on-the-fly packet replay (numpy only)
+pip install opencrafter                # live client + encoder commander + on-the-fly replay (numpy + msgpack)
 pip install "opencrafter[episodes]"    # + reading pre-encoded episodes on disk
-pip install "opencrafter[flowviz]"     # + side-by-side RGB / flow-arrow preview videos
+pip install "opencrafter[flowviz]"     # + side-by-side RGB / optical-flow / depth preview videos
 pip install "opencrafter[torch]"       # + optional PyTorch IterableDataset / DataLoader adapter
+pip install "opencrafter[tensorflow]"  # + optional TensorFlow tf.data.Dataset adapter
+pip install "opencrafter[hf]"          # + optional HuggingFace datasets.IterableDataset adapter
 ```
 
-## Live game client
+## 1. Live game client & sensors
+
+Connect to a running Minecraft instance (auto-discovered via local discovery files) to read
+zero-copy shared-memory vision streams and control input, inventory, status, and generic sensors:
 
 ```python
 from opencrafter import Client
 
-with Client() as c:                      # finds the running game by itself
-    c.vision.configure(streams=["rgb", "optical_flow"], rate_mode="fixed_hz", fixed_hz=20)
+with Client() as c:                      # finds the running game automatically
+    c.vision.configure(streams=["rgb", "optical_flow", "depth"], rate_mode="fixed_hz", fixed_hz=20)
+    print(c.sensors.list(), c.ops_list())
+    status = c.sensors.read("status")
+
     frames = c.frames()
-    f = frames.wait_next(timeout=1)      # f["rgb"] (H,W,4) u8, f["optical_flow"] (H,W,2) f32
-    c.input.hold(["forward", "sprint"])
+    for frame in frames.iter_frames(max_frames=100, timeout=1.0):
+        sample = frame.as_dict(rgb_3ch=True)  # rgb (H,W,3) u8, optical_flow (H,W,2) f32, depth (H,W,1) f32
+        c.input.hold(["forward", "sprint"])
 ```
 
-`python -m opencrafter` lists running games.
+`opencrafter games` (or `python -m opencrafter`) lists running games.
 
-## On-the-fly rendering from packet recordings
+## 2. Offline encoding & pre-encoded episodes
 
-When packet archives grow too large to pre-render to video, `opencrafter.replay` reads `.mcrec` /
-`.tar` / `clips.jsonl` recordings, applies quality filters, gameplay labels and replay preprocessing,
-and streams raw rendered frames directly from persistent headless Minecraft workers without writing
-video files to disk:
+Command the Java offline quality filter, gameplay labeler, and headless encoder directly from
+Python or the `opencrafter` CLI, then load encoded episode directories with `Episode` or
+`EncodedDataset`:
+
+```python
+from opencrafter import EncodedDataset, Episode
+from opencrafter.replay import (
+    EncodeConfig,
+    EncodeOptions,
+    LabelConfig,
+    QualityConfig,
+    encode_recordings,
+    filter_recordings,
+    label_recordings,
+)
+
+# Filter, label, and encode recordings to disk
+clips_jsonl = filter_recordings("/data/raw", "/data/filtered", config=QualityConfig(min_clip_seconds=10))
+labels_gz = label_recordings(clips_jsonl, "/data/labels", config=LabelConfig())
+encode_recordings(
+    clips_jsonl,
+    "/data/episodes",
+    config=EncodeConfig(width=640, height=360, fps=20, streams=("rgb", "optical_flow", "depth")),
+    options=EncodeOptions(workers=4),
+    profile="/path/to/minecraft/profile",
+)
+
+# Inspect a single episode
+with Episode("/data/episodes/my-episode") as ep:
+    for frame in ep:
+        rgb, flow, meta = frame["rgb"], frame["optical_flow"], frame.meta
+
+# Or load an entire directory of encoded episodes into ML dataloaders
+ds = EncodedDataset("/data/episodes", window_size=16, channels_first=True)
+for batch in ds.iter_batches(batch_size=4):
+    rgb = batch["rgb"]  # (4, 16, 3, 360, 640) uint8
+```
+
+Preview an episode with `opencrafter flowviz <episode> preview.mp4` (or `python -m opencrafter.flowviz`).
+
+## 3. On-the-fly streaming dataloaders from packet recordings
+
+When packet archives grow too large to pre-render to video, `PacketDataset` streams raw rendered
+frames directly from persistent headless Minecraft workers into NumPy/JAX, PyTorch, TensorFlow, or
+HuggingFace dataloaders without writing video files to disk:
 
 ```python
 from opencrafter.replay import FilterConfig, PacketDataset, PreprocessConfig, ReplayConfig
@@ -40,16 +89,15 @@ dataset = PacketDataset(
     packets="/path/to/packets_or_clips.jsonl",
     profile="/path/to/minecraft/profile",          # user profile (options.txt, mods/, resourcepacks/, ...)
     filter=FilterConfig(
-        quality=True,                              # offline 26.3 packet quality filter
+        quality=True,                              # offline packet quality filter
         cache_dir="~/.cache/opencrafter/filter",
         label=True,                                # optional combat/building/traveling spans
         allowed_labels=("combat", "building"),
         supported_only=True,
     ),
     config=ReplayConfig(
-        # gpu=None (default): CPU-only mode — automatically uses an accessible consumer iGPU
-        # if present (never touching discrete training GPUs), falling back to software llvmpipe.
-        # Specify gpu="discrete", "integrated", "0000:01:00.0", "renderD128", "cuda:0", 0, or "cpu".
+        # gpu=None (default): CPU-only mode — uses an accessible consumer iGPU if present
+        # (never touching discrete training GPUs), falling back to software llvmpipe.
         width=640,
         height=360,
         fps=20,
@@ -65,7 +113,7 @@ for batch in dataset.iter_batches(batch_size=4):
     rgb = batch["rgb"]                 # (4, 16, 360, 640, 3) uint8
     flow = batch["optical_flow"]       # (4, 16, 360, 640, 2) float32
 
-# PyTorch DataLoader (automatic worker & distributed sharding)
+# PyTorch DataLoader (automatic worker & distributed sharding + thread/heap scaling)
 from torch.utils.data import DataLoader
 from opencrafter.replay import torch_collate
 
@@ -76,22 +124,27 @@ tf_ds = dataset.to_tf_dataset()
 hf_ds = dataset.to_hf_dataset()
 ```
 
-For a single recording with the same ergonomics as `Episode`:
+Single-recording convenience API:
 
 ```python
-from opencrafter.episode import Episode
+from opencrafter import Episode
 
 with Episode.from_packets("recording.mcrec", profile="/path/to/profile") as ep:
     for frame in ep:
         rgb, meta = frame["rgb"], frame.meta
 ```
 
-Point to a built worker launch spec via `launch_spec=...` (or `OPENCRAFTER_LAUNCH_SPEC`) or a
-checkout via `project_dir=...` (or `OPENCRAFTER_PROJECT_DIR`, generated once by
-`./gradlew encoderWorkerLaunch`).
+## CLI overview
 
-## Pre-encoded episodes
+```bash
+opencrafter games [--json]
+opencrafter devices [--json]
+opencrafter filter <input_dir> <output_dir> [--cache DIR] [--workers N] [--config quality.json]
+opencrafter label <clips.jsonl> <output_dir> [--config label.json] [--via-cache DIR]
+opencrafter encode <inputs...> --output <dir> [--config encode.json] [--profile DIR] [--workers N]
+opencrafter flowviz <episode_dir> <output.mp4> [--step 24] [--alpha 0.5]
+```
 
-Pre-encoded episodes are read with `opencrafter.episode.Episode`; `python -m opencrafter.flowviz
-<episode> preview.mp4` renders a preview. See the [repository](https://github.com/Kelvinlby/open-crafter)
-for the protocol and encoder documentation.
+Point to a built worker launch spec via `--launch-spec` / `OPENCRAFTER_LAUNCH_SPEC`, install it to
+`~/.cache/opencrafter/runtime/26.3/worker-launch.json`, or run `./gradlew encoderWorkerLaunch` in a
+repository checkout.
