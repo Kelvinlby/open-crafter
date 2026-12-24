@@ -1,6 +1,6 @@
 package mod.kelvinlby.opencrafter.encoder.preprocess;
 
-import mod.kelvinlby.opencrafter.encoder.pipeline.EncodeConfig;
+import mod.kelvinlby.opencrafter.encoder.config.EncodeConfig;
 import net.minecraft.network.protocol.Packet;
 
 import java.util.ArrayList;
@@ -13,7 +13,7 @@ import java.util.Map;
  * well-defined order and tracks per-tick activity and statistics for {@code episode.json}.
  */
 public final class ReplayPreprocessor {
-	/** Maximum number of future ticks any built-in online pass needs to peek ahead. */
+	/** Default maximum number of future ticks any built-in online pass needs to peek ahead. */
 	public static final int LOOKAHEAD_TICKS = RotationMerger.MAX_LOOKAHEAD_TICKS;
 
 	public record Result(List<Packet<?>> packets, boolean snapMainHand, boolean anyActivity, boolean nextHasClick0) {
@@ -21,11 +21,13 @@ public final class ReplayPreprocessor {
 
 	private final List<PreprocessPass> passes;
 	private final boolean trackActivity;
+	private final int lookaheadTicks;
 	private final ActivityTracker activity = new ActivityTracker();
 
 	public ReplayPreprocessor(EncodeConfig.Preprocess config, PreprocessPlan plan) {
 		this.passes = buildPasses(config, plan);
 		this.trackActivity = config.autoCloseInventoryEnabled();
+		this.lookaheadTicks = computeLookaheadTicks(config);
 	}
 
 	private static List<PreprocessPass> buildPasses(EncodeConfig.Preprocess config, PreprocessPlan plan) {
@@ -34,7 +36,7 @@ public final class ReplayPreprocessor {
 		}
 		List<PreprocessPass> list = new ArrayList<>();
 		if (config.outOfWorldDigsEnabled()) {
-			list.add(new OutOfWorldDigFilter());
+			list.add(new OutOfWorldDigFilter(config.maxDigReachBlocks));
 		}
 		if (config.slotPruningEnabled()) {
 			list.add(new SlotPruner.Pass(plan.slotPlan()));
@@ -43,7 +45,7 @@ public final class ReplayPreprocessor {
 			list.add(new OffhandAirplaceRewriter());
 		}
 		if (config.rotationMergingEnabled()) {
-			list.add(new RotationMerger());
+			list.add(new RotationMerger(config.rotationLookaheadTicks));
 		}
 		if (config.silentSwapExpansionEnabled()) {
 			list.add(new SilentSwapExpander());
@@ -51,9 +53,28 @@ public final class ReplayPreprocessor {
 		return List.copyOf(list);
 	}
 
+	private static int computeLookaheadTicks(EncodeConfig.Preprocess config) {
+		if (!config.enabled) {
+			return 0;
+		}
+		int lookahead = config.rotationMergingEnabled() ? config.rotationLookaheadTicks : 0;
+		if (config.offhandAirplaceEnabled()) {
+			lookahead = Math.max(lookahead, 2);
+		}
+		if (config.autoCloseInventoryEnabled()) {
+			lookahead = Math.max(lookahead, 1);
+		}
+		return lookahead;
+	}
+
+	/** Number of future ticks the replay session must buffer for enabled passes. */
+	public int lookaheadTicks() {
+		return lookaheadTicks;
+	}
+
 	public Result processTick(List<Packet<?>> current, PreprocessContext ctx) {
 		List<Packet<?>> next = ctx.lookahead().available() > 0 ? ctx.lookahead().tick(0) : List.of();
-		boolean nextHasClick0 = ActivityTracker.hasInventoryClick(next);
+		boolean nextHasClick0 = PacketInspect.hasInventoryClick(next);
 		if (passes.isEmpty() && !trackActivity) {
 			return new Result(current, false, false, nextHasClick0);
 		}

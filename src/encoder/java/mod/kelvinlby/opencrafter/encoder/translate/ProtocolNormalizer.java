@@ -1,6 +1,7 @@
 package mod.kelvinlby.opencrafter.encoder.translate;
 
 import com.google.gson.JsonObject;
+import mod.kelvinlby.opencrafter.encoder.config.ViaConfig;
 import mod.kelvinlby.opencrafter.encoder.format.McrecFormat;
 import mod.kelvinlby.opencrafter.encoder.format.McrecHeader;
 import mod.kelvinlby.opencrafter.encoder.format.Phase;
@@ -26,8 +27,6 @@ import java.util.List;
  * S2C), the other is the native server behind the recorded client (translates C2S).
  */
 public final class ProtocolNormalizer {
-	/** At most this share of packets may fail to translate before a recording is rejected. */
-	private static final double MAX_FAILURE_SHARE = 0.001;
 	private static final int MAX_LOGGED_FAILURES = 20;
 
 	private ProtocolNormalizer() {
@@ -42,10 +41,15 @@ public final class ProtocolNormalizer {
 	}
 
 	public static Result normalize(Recording recording, Path target, int nativeProtocol, String nativeVersionName) throws IOException {
+		return normalize(recording, target, nativeProtocol, nativeVersionName, new ViaConfig());
+	}
+
+	public static Result normalize(Recording recording, Path target, int nativeProtocol, String nativeVersionName, ViaConfig via) throws IOException {
+		via.validated();
 		// SegmentWriter closes even on exceptions. Publish to the cache only after validation.
 		Path staged = target.resolveSibling(target.getFileName() + ".pending");
 		try {
-			Result result = translateRecording(recording, staged, nativeProtocol, nativeVersionName);
+			Result result = translateRecording(recording, staged, nativeProtocol, nativeVersionName, via);
 			Files.move(staged, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
 			return result;
 		} finally {
@@ -53,10 +57,14 @@ public final class ProtocolNormalizer {
 		}
 	}
 
-	private static Result translateRecording(Recording recording, Path target, int nativeProtocol, String nativeVersionName) throws IOException {
+	private static Result translateRecording(Recording recording, Path target, int nativeProtocol, String nativeVersionName, ViaConfig via) throws IOException {
 		try (RecordingReader reader = recording.reader()) {
 			McrecHeader header = reader.header();
 			int recorded = header.protocolVersion();
+			if (recorded != nativeProtocol && !via.enabled) {
+				throw new TranslationException("Via translation is disabled; cannot translate protocol "
+					+ recorded + " (" + header.minecraftVersion() + ") to " + nativeProtocol, null);
+			}
 			if (!ViaRuntime.canBridge(recorded, nativeProtocol)) {
 				throw new IOException("Via cannot translate protocol " + recorded + " (" + header.minecraftVersion() + ") to " + nativeProtocol);
 			}
@@ -88,7 +96,7 @@ public final class ProtocolNormalizer {
 			}
 			List<String> warnings = new ArrayList<>(reader.warnings());
 			warnings.addAll(failures);
-			if (failed > Math.max(10, in * MAX_FAILURE_SHARE)) {
+			if (failed > via.maxAllowedFailures(in)) {
 				throw new IOException("Too many untranslatable packets (" + failed + " of " + in + "): " + String.join("; ", warnings));
 			}
 			return new Result(in, out, failed, warnings);

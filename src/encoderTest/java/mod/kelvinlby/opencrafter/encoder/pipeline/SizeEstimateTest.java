@@ -1,5 +1,6 @@
 package mod.kelvinlby.opencrafter.encoder.pipeline;
 
+import mod.kelvinlby.opencrafter.encoder.config.EncodeConfig;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;

@@ -3,6 +3,7 @@ package mod.kelvinlby.opencrafter.encoder.pipeline;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import mod.kelvinlby.opencrafter.encoder.EncoderLog;
+import mod.kelvinlby.opencrafter.encoder.config.Job;
 
 import java.io.IOException;
 import java.nio.file.Files;

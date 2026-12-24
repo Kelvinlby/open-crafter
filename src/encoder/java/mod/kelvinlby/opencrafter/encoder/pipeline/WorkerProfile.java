@@ -1,10 +1,13 @@
 package mod.kelvinlby.opencrafter.encoder.pipeline;
 
-import net.minecraft.SharedConstants;
+import mod.kelvinlby.opencrafter.encoder.EncoderLog;
+import mod.kelvinlby.opencrafter.encoder.format.EncoderVersion;
+import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
@@ -15,32 +18,45 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 /**
- * A worker's game directory, made from the dev client's profile ({@code run/}): its options, mod
- * settings, shader packs and resource packs, so every worker renders exactly as configured there.
- * Large read-only folders are linked, everything the game may write is copied; worlds, logs and
- * crash reports are left out.
+ * A worker's game directory, made from a template Minecraft profile ({@code run/} or custom dir):
+ * its options, mod settings, shader packs and resource packs, so every worker renders exactly as
+ * configured there. Large read-only folders are linked, everything the game may write is copied;
+ * worlds, logs, auth/account files, and heavy runtime directories are never copied.
  */
 final class WorkerProfile {
-	private static final Set<String> SKIPPED = Set.of("saves", "logs", "crash-reports", "screenshots", "debug", "downloads", "command_history.txt");
+	static final Set<String> SKIPPED = Set.of(
+		"saves", "logs", "crash-reports", "screenshots", "debug", "downloads", "command_history.txt",
+		"launcher_accounts.json", "launcher_profiles.json", "usercache.json", "realms_persistence.json", "usernamecache.json",
+		"assets", "libraries", "versions", "runtime", "natives", ".fabric", ".mixin.out",
+		"replay_recordings", "schematics", "backups", "webcache2"
+	);
 	private static final Set<String> LINKED = Set.of("mods", "shaderpacks", "resourcepacks", "resources");
 
 	private WorkerProfile() {
 	}
 
-	/** Makes {@code gameDir} a fresh copy of {@code profile}, so changes to the profile always apply. */
-	static void prepare(Path profile, Path gameDir, String backend) throws IOException {
+	/** Makes {@code gameDir} a fresh copy of {@code profile}, using the default Minecraft data version. */
+	static void prepare(@Nullable Path profile, Path gameDir, String backend) throws IOException {
+		prepare(profile, gameDir, backend, EncoderVersion.dataVersion());
+	}
+
+	/** Makes {@code gameDir} a fresh copy of {@code profile}; fails fast if an explicit non-null profile does not exist. */
+	static void prepare(@Nullable Path profile, Path gameDir, String backend, int dataVersion) throws IOException {
+		if (profile != null && !Files.isDirectory(profile)) {
+			throw new IOException("Template Minecraft profile directory does not exist: " + profile);
+		}
 		deleteRecursively(gameDir);
 		Path temp = gameDir.resolveSibling(gameDir.getFileName() + ".tmp");
 		deleteRecursively(temp);
 		Files.createDirectories(temp);
-		if (Files.isDirectory(profile)) {
+		if (profile != null) {
 			try (Stream<Path> entries = Files.list(profile)) {
 				for (Path entry : entries.toList()) {
 					place(entry, temp.resolve(entry.getFileName().toString()));
 				}
 			}
 		}
-		configureWindow(temp.resolve("options.txt"), backend);
+		configureWindow(temp.resolve("options.txt"), backend, dataVersion);
 		Files.move(temp, gameDir);
 	}
 
@@ -48,7 +64,7 @@ final class WorkerProfile {
 	 * The window is created before any mod code runs, from {@code options.txt}: fullscreen would size
 	 * the framebuffer to the display mode instead of the capture size.
 	 */
-	private static void configureWindow(Path options, String backend) throws IOException {
+	private static void configureWindow(Path options, String backend, int dataVersion) throws IOException {
 		List<String> lines = Files.isRegularFile(options) ? Files.readAllLines(options) : new ArrayList<>();
 		lines.removeIf(line -> line.startsWith("fullscreen:") || line.startsWith("onboardAccessibility:")
 			|| line.startsWith("overrideWidth:") || line.startsWith("overrideHeight:"));
@@ -58,7 +74,7 @@ final class WorkerProfile {
 		if (!backend.equals("profile")) {
 			lines.removeIf(line -> line.startsWith("preferredGraphicsBackend:"));
 			if (lines.stream().noneMatch(line -> line.startsWith("version:"))) {
-				lines.addFirst("version:" + SharedConstants.getCurrentVersion().dataVersion().version());
+				lines.addFirst("version:" + dataVersion);
 			}
 			lines.add("preferredGraphicsBackend:\"" + backend + "\"");
 		}
@@ -70,6 +86,10 @@ final class WorkerProfile {
 		if (SKIPPED.contains(name)) {
 			return;
 		}
+		if (Files.isSymbolicLink(entry) && !Files.exists(entry)) {
+			EncoderLog.LOGGER.warn("Skipping dangling symlink in profile: {}", entry);
+			return;
+		}
 		if (LINKED.contains(name)) {
 			Files.createSymbolicLink(target, entry.toAbsolutePath());
 		} else {
@@ -78,7 +98,15 @@ final class WorkerProfile {
 	}
 
 	private static void copyRecursively(Path source, Path target) throws IOException {
-		if (!Files.isDirectory(source)) {
+		if (Files.isSymbolicLink(source)) {
+			if (!Files.exists(source)) {
+				EncoderLog.LOGGER.warn("Skipping dangling symlink in profile: {}", source);
+				return;
+			}
+			Files.copy(source, target, LinkOption.NOFOLLOW_LINKS);
+			return;
+		}
+		if (!Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)) {
 			Files.copy(source, target, StandardCopyOption.COPY_ATTRIBUTES);
 			return;
 		}
@@ -91,14 +119,23 @@ final class WorkerProfile {
 
 			@Override
 			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-				Files.copy(file, target.resolve(source.relativize(file).toString()), StandardCopyOption.COPY_ATTRIBUTES);
+				Path dst = target.resolve(source.relativize(file).toString());
+				if (attrs.isSymbolicLink()) {
+					if (!Files.exists(file)) {
+						EncoderLog.LOGGER.warn("Skipping dangling symlink in profile: {}", file);
+						return FileVisitResult.CONTINUE;
+					}
+					Files.copy(file, dst, LinkOption.NOFOLLOW_LINKS);
+					return FileVisitResult.CONTINUE;
+				}
+				Files.copy(file, dst, StandardCopyOption.COPY_ATTRIBUTES);
 				return FileVisitResult.CONTINUE;
 			}
 		});
 	}
 
 	static void deleteRecursively(Path path) throws IOException {
-		if (!Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+		if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
 			return;
 		}
 		Files.walkFileTree(path, new SimpleFileVisitor<>() {

@@ -4,21 +4,24 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import mod.kelvinlby.opencrafter.encoder.config.RenderDevice;
+import mod.kelvinlby.opencrafter.encoder.config.ViaConfig;
+import mod.kelvinlby.opencrafter.encoder.format.EncoderVersion;
 import mod.kelvinlby.opencrafter.encoder.format.McrecHeader;
 import mod.kelvinlby.opencrafter.encoder.format.Recording;
 import mod.kelvinlby.opencrafter.encoder.format.RecordingClip;
 import mod.kelvinlby.opencrafter.encoder.format.RecordingReader;
 import mod.kelvinlby.opencrafter.encoder.translate.ProtocolNormalizer;
-import mod.kelvinlby.opencrafter.encoder.translate.ViaRuntime;
-import net.minecraft.SharedConstants;
+import mod.kelvinlby.opencrafter.encoder.translate.RecordingTranslator;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Lightweight CLI invoked directly by the Python on-the-fly replay client (using the worker
@@ -37,52 +40,57 @@ public final class StreamPrepMain {
 			System.exit(2);
 			return;
 		}
-		SharedConstants.tryDetectVersion();
 		String command = args[0];
-		String[] rest = java.util.Arrays.copyOfRange(args, 1, args.length);
+		String[] rest = Arrays.copyOfRange(args, 1, args.length);
 		try {
-			Object result = switch (command) {
-				case "resolve-device" -> resolveDevice(rest);
-				case "list-devices" -> listDevices();
-				case "prepare-profile" -> prepareProfile(rest);
-				case "scan" -> scan(rest);
-				case "translate" -> translate(rest);
-				default -> throw new IllegalArgumentException("Unknown subcommand: " + command);
-			};
-			System.out.println(GSON.toJson(result));
+			Object result = execute(command, rest);
+			String jsonOut = CliArgs.parse(rest, Set.of()).optional("--json-out", null);
+			emit(result, jsonOut);
 		} catch (IllegalArgumentException e) {
 			System.err.println(e.getMessage());
 			System.exit(2);
 		}
 	}
 
+	static Object execute(String command, String[] rest) throws IOException {
+		return switch (command) {
+			case "resolve-device" -> resolveDevice(rest);
+			case "list-devices" -> listDevices(rest);
+			case "prepare-profile" -> prepareProfile(rest);
+			case "scan" -> scan(rest);
+			case "translate" -> translate(rest);
+			default -> throw new IllegalArgumentException("Unknown subcommand: " + command);
+		};
+	}
+
+	static void emit(Object result, String jsonOut) throws IOException {
+		String json = GSON.toJson(result);
+		if (jsonOut != null && !jsonOut.isBlank()) {
+			Path target = Path.of(jsonOut).toAbsolutePath().normalize();
+			if (target.getParent() != null) {
+				Files.createDirectories(target.getParent());
+			}
+			Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
+			Files.writeString(tmp, json + "\n");
+			Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		} else {
+			System.out.println(json);
+		}
+	}
+
 	static JsonObject resolveDevice(String[] args) throws IOException {
-		String gpu = option(args, "--gpu", "cpu-auto");
+		CliArgs cli = CliArgs.parse(args, Set.of());
+		cli.requireOnly(Set.of("--gpu", "--json-out"));
+		String gpu = cli.optional("--gpu", "cpu-auto");
 		RenderDevice device = RenderDevice.resolve(gpu);
-		Map<String, String> env = new LinkedHashMap<>();
-		List<String> tracked = List.of(
-			"DRI_PRIME", "MESA_VK_DEVICE_SELECT", "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE",
-			"VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_ADD_DRIVER_FILES",
-			"LIBGL_ALWAYS_SOFTWARE", "MESA_LOADER_DRIVER_OVERRIDE", "GALLIUM_DRIVER", "SDL_HINT_EGL_DEVICE",
-			"__EGL_VENDOR_LIBRARY_DIRS", "__EGL_VENDOR_LIBRARY_FILENAMES", "__NV_PRIME_RENDER_OFFLOAD", "__GLX_VENDOR_LIBRARY_NAME");
-		for (String key : tracked) {
-			env.put(key, "__SENTINEL__");
-		}
-		device.configure(env);
+		RenderDevice.EnvPatch patch = device.envPatch();
 		JsonObject setEnv = new JsonObject();
-		JsonArray unsetEnv = new JsonArray();
-		for (String key : tracked) {
-			String value = env.get(key);
-			if (value == null) {
-				unsetEnv.add(key);
-			} else if (!value.equals("__SENTINEL__")) {
-				setEnv.addProperty(key, value);
-			}
+		for (Map.Entry<String, String> entry : patch.set().entrySet()) {
+			setEnv.addProperty(entry.getKey(), entry.getValue());
 		}
-		for (Map.Entry<String, String> entry : env.entrySet()) {
-			if (!tracked.contains(entry.getKey())) {
-				setEnv.addProperty(entry.getKey(), entry.getValue());
-			}
+		JsonArray unsetEnv = new JsonArray();
+		for (String key : patch.unset()) {
+			unsetEnv.add(key);
 		}
 		JsonObject out = new JsonObject();
 		out.addProperty("kind", device.kind());
@@ -90,13 +98,21 @@ public final class StreamPrepMain {
 		out.addProperty("vendor", device.vendor());
 		out.addProperty("node", device.node());
 		out.addProperty("workerGpu", !device.pci().isEmpty() ? device.pci() : device.kind());
-		out.addProperty("dataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
+		out.addProperty("dataVersion", EncoderVersion.dataVersion());
+		out.addProperty("nativeProtocol", EncoderVersion.protocolVersion());
+		out.addProperty("minecraftVersion", EncoderVersion.minecraftVersion());
 		out.add("env", setEnv);
 		out.add("unset", unsetEnv);
 		return out;
 	}
 
 	static JsonArray listDevices() throws IOException {
+		return listDevices(new String[0]);
+	}
+
+	static JsonArray listDevices(String[] args) throws IOException {
+		CliArgs cli = CliArgs.parse(args, Set.of());
+		cli.requireOnly(Set.of("--json-out"));
 		JsonArray out = new JsonArray();
 		for (RenderDevice device : RenderDevice.available()) {
 			JsonObject item = new JsonObject();
@@ -110,22 +126,28 @@ public final class StreamPrepMain {
 	}
 
 	static JsonObject prepareProfile(String[] args) throws IOException {
-		Path profile = Path.of(requireOption(args, "--profile"));
-		Path target = Path.of(requireOption(args, "--target"));
-		String backend = option(args, "--backend", "profile");
-		WorkerProfile.prepare(profile, target, backend);
+		CliArgs cli = CliArgs.parse(args, Set.of());
+		cli.requireOnly(Set.of("--profile", "--target", "--backend", "--data-version", "--json-out"));
+		Path profile = Path.of(cli.require("--profile"));
+		Path target = Path.of(cli.require("--target"));
+		String backend = cli.optional("--backend", "profile");
+		int dataVersion = cli.optionalInt("--data-version", EncoderVersion.dataVersion());
+		WorkerProfile.prepare(profile, target, backend, dataVersion);
 		JsonObject out = new JsonObject();
 		out.addProperty("gameDir", target.toAbsolutePath().toString());
 		out.addProperty("backend", backend);
+		out.addProperty("dataVersion", dataVersion);
 		return out;
 	}
 
 	static JsonArray scan(String[] args) throws IOException {
-		List<Path> inputs = multiOption(args, "--input");
+		CliArgs cli = CliArgs.parse(args, Set.of());
+		cli.requireOnly(Set.of("--input", "--json-out"));
+		List<Path> inputs = cli.allPaths("--input");
 		if (inputs.isEmpty()) {
 			throw new IllegalArgumentException("Need at least one --input <path>");
 		}
-		int nativeProtocol = SharedConstants.getProtocolVersion();
+		int nativeProtocol = EncoderVersion.protocolVersion();
 		JsonArray items = new JsonArray();
 		for (RecordingScanner.Input input : RecordingScanner.inputs(inputs)) {
 			items.add(describeInput(input, nativeProtocol));
@@ -134,37 +156,30 @@ public final class StreamPrepMain {
 	}
 
 	static JsonObject translate(String[] args) throws IOException {
-		Path inputPath = Path.of(requireOption(args, "--input"));
-		Path outputPath = Path.of(requireOption(args, "--output"));
-		Path workDir = Path.of(requireOption(args, "--work"));
-		int nativeProtocol = SharedConstants.getProtocolVersion();
+		CliArgs cli = CliArgs.parse(args, Set.of());
+		cli.requireOnly(Set.of("--input", "--output", "--work", "--via-enabled", "--max-failure-share", "--min-failure-allowance", "--json-out"));
+		Path inputPath = Path.of(cli.require("--input"));
+		Path outputPath = Path.of(cli.require("--output"));
+		Path workDir = Path.of(cli.require("--work"));
+		ViaConfig via = new ViaConfig();
+		via.enabled = cli.optionalBoolean("--via-enabled", true);
+		via.maxFailureShare = cli.optionalDouble("--max-failure-share", via.maxFailureShare);
+		via.minFailureAllowance = cli.optionalInt("--min-failure-allowance", via.minFailureAllowance);
+		via.validated();
+
 		Recording recording = Recording.open(inputPath);
-		McrecHeader header;
-		try (RecordingReader reader = recording.reader()) {
-			header = reader.header();
-		}
+		RecordingTranslator.Translated res = RecordingTranslator.ensureNative(recording, outputPath, workDir, via);
 		JsonObject out = new JsonObject();
-		if (!ProtocolNormalizer.needsTranslation(header, nativeProtocol)) {
-			out.addProperty("playable", recording.path().toAbsolutePath().toString());
-			out.addProperty("translated", false);
-			return out;
+		out.addProperty("playable", res.playable().toString());
+		out.addProperty("translated", res.translated());
+		if (res.translated()) {
+			out.addProperty("cached", res.cached());
+			if (res.result() != null) {
+				out.addProperty("packetsIn", res.result().packetsIn());
+				out.addProperty("failed", res.result().failed());
+				out.add("warnings", GSON.toJsonTree(res.result().warnings()));
+			}
 		}
-		if (Files.isRegularFile(outputPath) && Files.getLastModifiedTime(outputPath).compareTo(Files.getLastModifiedTime(recording.path())) > 0) {
-			out.addProperty("playable", outputPath.toAbsolutePath().toString());
-			out.addProperty("translated", true);
-			out.addProperty("cached", true);
-			return out;
-		}
-		Files.createDirectories(outputPath.toAbsolutePath().getParent());
-		ViaRuntime.ensureStarted(workDir);
-		ProtocolNormalizer.Result result = ProtocolNormalizer.normalize(recording, outputPath, nativeProtocol,
-			SharedConstants.getCurrentVersion().name());
-		out.addProperty("playable", outputPath.toAbsolutePath().toString());
-		out.addProperty("translated", true);
-		out.addProperty("cached", false);
-		out.addProperty("packetsIn", result.packetsIn());
-		out.addProperty("failed", result.failed());
-		out.add("warnings", GSON.toJsonTree(result.warnings()));
 		return out;
 	}
 
@@ -202,37 +217,5 @@ public final class StreamPrepMain {
 			row.addProperty("error", e.getMessage());
 		}
 		return row;
-	}
-
-	private static String requireOption(String[] args, String flag) {
-		String value = option(args, flag, null);
-		if (value == null) {
-			throw new IllegalArgumentException("Missing required option " + flag);
-		}
-		return value;
-	}
-
-	private static String option(String[] args, String flag, String fallback) {
-		for (int i = 0; i < args.length; i++) {
-			if (args[i].equals(flag) && i + 1 < args.length) {
-				return args[i + 1];
-			}
-			if (args[i].startsWith(flag + "=")) {
-				return args[i].substring(flag.length() + 1);
-			}
-		}
-		return fallback;
-	}
-
-	private static List<Path> multiOption(String[] args, String flag) {
-		List<Path> values = new ArrayList<>();
-		for (int i = 0; i < args.length; i++) {
-			if (args[i].equals(flag) && i + 1 < args.length) {
-				values.add(Path.of(args[++i]));
-			} else if (args[i].startsWith(flag + "=")) {
-				values.add(Path.of(args[i].substring(flag.length() + 1)));
-			}
-		}
-		return values;
 	}
 }

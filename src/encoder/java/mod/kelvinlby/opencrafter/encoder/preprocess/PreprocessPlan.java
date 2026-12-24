@@ -1,20 +1,20 @@
 package mod.kelvinlby.opencrafter.encoder.preprocess;
 
+import mod.kelvinlby.opencrafter.encoder.config.EncodeConfig;
 import mod.kelvinlby.opencrafter.encoder.format.Recording;
-import mod.kelvinlby.opencrafter.encoder.pipeline.EncodeConfig;
 
 import java.io.IOException;
 
 /**
  * Results of offline full-recording pre-passes computed once before the client loads the world.
- * Future full-recording analyses belong here alongside {@link SlotPruner.Plan}.
+ * Future full-recording analyses belong here alongside {@link SlotDwellPlan}.
  */
 public final class PreprocessPlan {
-	public static final PreprocessPlan PASSTHROUGH = new PreprocessPlan(SlotPruner.Plan.PASSTHROUGH);
+	public static final PreprocessPlan PASSTHROUGH = new PreprocessPlan(SlotDwellPlan.PASSTHROUGH);
 
-	private final SlotPruner.Plan slotPlan;
+	private final SlotDwellPlan slotPlan;
 
-	public PreprocessPlan(SlotPruner.Plan slotPlan) {
+	public PreprocessPlan(SlotDwellPlan slotPlan) {
 		this.slotPlan = slotPlan;
 	}
 
@@ -23,13 +23,13 @@ public final class PreprocessPlan {
 		if (!config.enabled) {
 			return PASSTHROUGH;
 		}
-		SlotPruner.Plan slots = config.slotPruningEnabled()
-			? SlotPruner.analyze(recording)
-			: SlotPruner.Plan.PASSTHROUGH;
+		SlotDwellPlan slots = config.slotPruningEnabled()
+			? SlotPruner.analyze(recording, config.minWorldY, config.maxWorldY)
+			: SlotDwellPlan.PASSTHROUGH;
 		return new PreprocessPlan(slots);
 	}
 
-	public SlotPruner.Plan slotPlan() {
+	public SlotDwellPlan slotPlan() {
 		return slotPlan;
 	}
 }

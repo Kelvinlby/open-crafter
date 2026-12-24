@@ -1,9 +1,11 @@
-package mod.kelvinlby.opencrafter.encoder.pipeline;
+package mod.kelvinlby.opencrafter.encoder.config;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -11,11 +13,26 @@ import java.util.stream.Stream;
 
 /** Linux worker device selection. Render nodes are independent of the monitor and the desktop session. */
 public record RenderDevice(String kind, String pci, String vendor, String node) {
+	/** Declarative environment update for launching a worker on this device. */
+	public record EnvPatch(Map<String, String> set, List<String> unset) {
+		public void applyTo(Map<String, String> env) {
+			unset.forEach(env::remove);
+			env.putAll(set);
+		}
+	}
+
 	private static final Path DRM = Path.of("/sys/class/drm");
 	private static final Path KFD = Path.of("/sys/class/kfd/kfd/topology/nodes");
 	private static final String NVIDIA = "0x10de";
 	private static final String AMD = "0x1002";
 	private static final String INTEL = "0x8086";
+
+	private static final List<String> MANAGED_ENV_KEYS = List.of(
+		"DRI_PRIME", "MESA_VK_DEVICE_SELECT", "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE",
+		"VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_ADD_DRIVER_FILES",
+		"LIBGL_ALWAYS_SOFTWARE", "MESA_LOADER_DRIVER_OVERRIDE", "GALLIUM_DRIVER", "SDL_HINT_EGL_DEVICE",
+		"__EGL_VENDOR_LIBRARY_DIRS", "__EGL_VENDOR_LIBRARY_FILENAMES", "__NV_PRIME_RENDER_OFFLOAD", "__GLX_VENDOR_LIBRARY_NAME"
+	);
 
 	public static RenderDevice resolve(String request) throws IOException {
 		String id = normalizeRequest(request);
@@ -40,7 +57,7 @@ public record RenderDevice(String kind, String pci, String vendor, String node) 
 	 * CPU-only default: uses an accessible integrated GPU on consumer CPUs when present (never
 	 * touching discrete GPUs), falling back to Mesa software rendering otherwise.
 	 */
-	static RenderDevice selectCpuAuto(List<RenderDevice> devices) {
+	public static RenderDevice selectCpuAuto(List<RenderDevice> devices) {
 		return devices.stream().filter(d -> d.kind.equals("integrated")).findFirst()
 			.orElseGet(() -> new RenderDevice("cpu", "", "", ""));
 	}
@@ -62,7 +79,7 @@ public record RenderDevice(String kind, String pci, String vendor, String node) 
 		return id;
 	}
 
-	static RenderDevice select(String id, List<RenderDevice> devices) {
+	public static RenderDevice select(String id, List<RenderDevice> devices) {
 		String normalized = normalizeRequest(id);
 		if (normalized.equals("cpu-auto")) {
 			return selectCpuAuto(devices);
@@ -150,7 +167,7 @@ public record RenderDevice(String kind, String pci, String vendor, String node) 
 		return "unknown";
 	}
 
-	boolean useNvenc() {
+	public boolean useNvenc() {
 		return kind.equals("auto") || vendor.equals(NVIDIA);
 	}
 
@@ -184,17 +201,12 @@ public record RenderDevice(String kind, String pci, String vendor, String node) 
 		}
 	}
 
-	/** Restrict both driver loaders in the child process only, including when Minecraft switches backend. */
-	void configure(Map<String, String> env) throws IOException {
+	/** Computes the environment variables to set and unset for running a worker on this device. */
+	public EnvPatch envPatch() throws IOException {
 		if (kind.equals("auto")) {
-			return;
+			return new EnvPatch(Map.of(), List.of());
 		}
-		for (String key : List.of("DRI_PRIME", "MESA_VK_DEVICE_SELECT", "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE",
-			"VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_ADD_DRIVER_FILES",
-			"LIBGL_ALWAYS_SOFTWARE", "MESA_LOADER_DRIVER_OVERRIDE", "GALLIUM_DRIVER", "SDL_HINT_EGL_DEVICE",
-			"__EGL_VENDOR_LIBRARY_DIRS", "__EGL_VENDOR_LIBRARY_FILENAMES", "__NV_PRIME_RENDER_OFFLOAD", "__GLX_VENDOR_LIBRARY_NAME")) {
-			env.remove(key);
-		}
+		Map<String, String> set = new LinkedHashMap<>();
 		boolean nvidia = vendor.equals(NVIDIA);
 		String egl = nvidia ? "nvidia" : "mesa";
 		String driver = switch (vendor) {
@@ -203,17 +215,24 @@ public record RenderDevice(String kind, String pci, String vendor, String node) 
 			case INTEL -> "intel";
 			default -> "lvp";
 		};
-		manifest(env, "__EGL_VENDOR_LIBRARY_FILENAMES", "glvnd/egl_vendor.d", egl);
-		manifest(env, "VK_DRIVER_FILES", "vulkan/icd.d", driver + "_icd");
+		manifest(set, "__EGL_VENDOR_LIBRARY_FILENAMES", "glvnd/egl_vendor.d", egl);
+		manifest(set, "VK_DRIVER_FILES", "vulkan/icd.d", driver + "_icd");
 		if (kind.equals("cpu")) {
-			env.put("LIBGL_ALWAYS_SOFTWARE", "true");
-			env.put("GALLIUM_DRIVER", "llvmpipe");
+			set.put("LIBGL_ALWAYS_SOFTWARE", "true");
+			set.put("GALLIUM_DRIVER", "llvmpipe");
 		} else if (nvidia) {
-			env.put("__GLX_VENDOR_LIBRARY_NAME", "nvidia");
+			set.put("__GLX_VENDOR_LIBRARY_NAME", "nvidia");
 		} else {
-			env.put("DRI_PRIME", "pci-" + pci.replace(':', '_').replace('.', '_'));
-			env.put("MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE", "1");
+			set.put("DRI_PRIME", "pci-" + pci.replace(':', '_').replace('.', '_'));
+			set.put("MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE", "1");
 		}
+		List<String> unset = MANAGED_ENV_KEYS.stream().filter(k -> !set.containsKey(k)).toList();
+		return new EnvPatch(Collections.unmodifiableMap(set), unset);
+	}
+
+	/** Restrict both driver loaders in the child process only, including when Minecraft switches backend. */
+	public void configure(Map<String, String> env) throws IOException {
+		envPatch().applyTo(env);
 	}
 
 	private static void manifest(Map<String, String> env, String key, String directory, String driver) throws IOException {

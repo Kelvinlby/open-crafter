@@ -1,12 +1,11 @@
 package mod.kelvinlby.opencrafter.encoder.output;
 
-import mod.kelvinlby.opencrafter.encoder.pipeline.EncodeConfig;
+import mod.kelvinlby.opencrafter.encoder.config.EncodeConfig;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -14,7 +13,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -39,7 +37,7 @@ public final class EpisodeWriter implements FrameSink {
 	private final Path dir;
 	private final EncodeConfig config;
 	private final BlockingQueue<Frame> queue = new ArrayBlockingQueue<>(QUEUE_FRAMES);
-	private final Map<String, ArrayDeque<ByteBuffer>> pool = new ConcurrentHashMap<>();
+	private final DirectBufferPool pool = new DirectBufferPool(QUEUE_FRAMES + IN_FLIGHT_FRAMES + 2);
 	private final Map<String, AutoCloseable> writers = new LinkedHashMap<>();
 	private final ExecutorService encoders = Executors.newFixedThreadPool(ENCODE_THREADS,
 		Thread.ofPlatform().name("open-crafter-encoder-pack-", 0).daemon().factory());
@@ -68,15 +66,7 @@ public final class EpisodeWriter implements FrameSink {
 	/** A buffer for one frame of a stream, reused once written. */
 	@Override
 	public ByteBuffer borrow(String stream, int bytes) {
-		ArrayDeque<ByteBuffer> free = pool.computeIfAbsent(stream, s -> new ArrayDeque<>());
-		ByteBuffer buffer;
-		synchronized (free) {
-			buffer = free.poll();
-		}
-		if (buffer == null || buffer.capacity() != bytes) {
-			buffer = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN);
-		}
-		return buffer.clear();
+		return pool.borrow(stream, bytes);
 	}
 
 	@Override
@@ -226,12 +216,7 @@ public final class EpisodeWriter implements FrameSink {
 	}
 
 	private void giveBack(String stream, ByteBuffer buffer) {
-		ArrayDeque<ByteBuffer> free = pool.computeIfAbsent(stream, s -> new ArrayDeque<>());
-		synchronized (free) {
-			if (free.size() < QUEUE_FRAMES + IN_FLIGHT_FRAMES + 2) {
-				free.push(buffer);
-			}
-		}
+		pool.giveBack(stream, buffer);
 	}
 
 	private @Nullable IOException closeWriters() {

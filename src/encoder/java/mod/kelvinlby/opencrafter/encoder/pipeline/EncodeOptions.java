@@ -1,10 +1,12 @@
 package mod.kelvinlby.opencrafter.encoder.pipeline;
 
+import mod.kelvinlby.opencrafter.encoder.config.EncodeConfig;
+
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * Command line of the encoder.
@@ -30,64 +32,47 @@ import java.util.Locale;
 public record EncodeOptions(Path launch, List<Path> inputs, Path output, EncodeConfig config, int workers, Path profile,
 							Display display, int retries, int stallMinutes, boolean force, long reserveBytes, String resumeCommand) {
 	private static final long GB = 1L << 30;
+	private static final Set<String> ALLOWED_OPTIONS = Set.of(
+		"--launch", "--input", "--output", "--config", "--workers", "--profile", "--gpu", "--backend",
+		"--display", "--retries", "--stall-minutes", "--force", "--reserve-gb", "--resume-command"
+	);
 
 	public enum Display { OFFSCREEN, XVFB, NATIVE }
 
 	public static EncodeOptions parse(String[] argv) throws IOException {
-		Path launch = null;
-		Path output = null;
-		Path profile = null;
-		EncodeConfig config = new EncodeConfig();
-		List<Path> inputs = new ArrayList<>();
-		int workers = defaultWorkers();
-		Display display = Display.OFFSCREEN;
-		String gpu = null;
-		String backend = null;
-		int retries = 1;
-		int stall = 10;
-		boolean force = false;
-		long reserveGb = 20;
-		String resumeCommand = "";
-		for (int i = 0; i < argv.length; i++) {
-			String arg = argv[i];
-			String key = arg.contains("=") ? arg.substring(0, arg.indexOf('=')) : arg;
-			String value = arg.contains("=") ? arg.substring(arg.indexOf('=') + 1) : null;
-			if (value == null && !key.equals("--force")) {
-				if (i + 1 >= argv.length) {
-					throw new IllegalArgumentException("Missing value for " + key);
-				}
-				value = argv[++i];
-			}
-			switch (key) {
-				case "--launch" -> launch = Path.of(value);
-				case "--input" -> inputs.add(Path.of(value));
-				case "--output" -> output = Path.of(value);
-				case "--config" -> config = EncodeConfig.load(Path.of(value));
-				case "--workers" -> workers = Integer.parseInt(value);
-				case "--profile" -> profile = Path.of(value);
-				case "--gpu" -> gpu = value;
-				case "--backend" -> backend = value.toLowerCase(Locale.ROOT);
-				case "--display" -> display = Display.valueOf(value.toUpperCase(Locale.ROOT));
-				case "--retries" -> retries = Integer.parseInt(value);
-				case "--stall-minutes" -> stall = Integer.parseInt(value);
-				case "--force" -> force = true;
-				case "--reserve-gb" -> reserveGb = Long.parseLong(value);
-				case "--resume-command" -> resumeCommand = value;
-				default -> throw new IllegalArgumentException("Unknown option " + key);
-			}
-		}
-		if (launch == null || output == null || inputs.isEmpty()) {
+		CliArgs cli = CliArgs.parse(argv, Set.of("--force"));
+		cli.requireOnly(ALLOWED_OPTIONS);
+
+		String launchVal = cli.optional("--launch", null);
+		String outputVal = cli.optional("--output", null);
+		List<Path> inputs = cli.allPaths("--input");
+		if (launchVal == null || outputVal == null || inputs.isEmpty()) {
 			throw new IllegalArgumentException("Need --launch, --input and --output");
 		}
+		String configVal = cli.optional("--config", null);
+		EncodeConfig config = configVal != null ? EncodeConfig.load(Path.of(configVal)) : new EncodeConfig();
+		String gpu = cli.optional("--gpu", null);
+		String backend = cli.optional("--backend", null);
 		if (gpu != null) {
 			config.gpu = gpu;
 		}
 		if (backend != null) {
-			config.backend = backend;
+			config.backend = backend.toLowerCase(Locale.ROOT);
 		}
 		config.validated();
-		return new EncodeOptions(launch, List.copyOf(inputs), output, config, Math.max(1, workers),
-			profile, display, Math.max(0, retries), Math.max(1, stall), force, Math.max(0, reserveGb) * GB, resumeCommand);
+
+		String profileVal = cli.optional("--profile", null);
+		Display display = Display.valueOf(cli.optional("--display", "OFFSCREEN").toUpperCase(Locale.ROOT));
+		int workers = cli.optionalInt("--workers", defaultWorkers());
+		int retries = cli.optionalInt("--retries", 1);
+		int stall = cli.optionalInt("--stall-minutes", 10);
+		boolean force = cli.hasFlag("--force");
+		long reserveGb = cli.optionalLong("--reserve-gb", 20L);
+		String resumeCommand = cli.optional("--resume-command", "");
+
+		return new EncodeOptions(Path.of(launchVal), inputs, Path.of(outputVal), config, Math.max(1, workers),
+			profileVal != null ? Path.of(profileVal) : null, display, Math.max(0, retries), Math.max(1, stall),
+			force, Math.max(0, reserveGb) * GB, resumeCommand);
 	}
 
 	/** The same options with {@code profile} filled in if none was given. */

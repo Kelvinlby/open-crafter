@@ -1,14 +1,9 @@
 package mod.kelvinlby.opencrafter.encoder.preprocess;
 
 import net.minecraft.network.protocol.Packet;
-import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
-import net.minecraft.network.protocol.game.ServerboundInteractPacket;
-import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundPunchPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
-import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
-import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -61,7 +56,8 @@ public final class SilentSwapExpander implements PreprocessPass {
 				slotCount++;
 			}
 		}
-		if (slotCount >= 2 && !hasWorldAction(work, lastSlotIdx + 1, work.size()) && hasWorldAction(work, firstSlotIdx + 1, lastSlotIdx)) {
+		if (slotCount >= 2 && !PacketInspect.hasWorldAction(work, lastSlotIdx + 1, work.size())
+			&& PacketInspect.hasWorldAction(work, firstSlotIdx + 1, lastSlotIdx)) {
 			ServerboundSetCarriedItemPacket restore = (ServerboundSetCarriedItemPacket) work.get(lastSlotIdx);
 			int priorSlot = previousSlotBefore(work, lastSlotIdx);
 			if (priorSlot >= 0 && priorSlot != restore.getSlot()) {
@@ -74,7 +70,7 @@ public final class SilentSwapExpander implements PreprocessPass {
 				return out;
 			}
 		}
-		if (slotCount >= 1 && hasWorldAction(work, firstSlotIdx + 1, work.size())) {
+		if (slotCount >= 1 && PacketInspect.hasWorldAction(work, firstSlotIdx + 1, work.size())) {
 			snapMainHand = true;
 		}
 		return work;
@@ -99,27 +95,10 @@ public final class SilentSwapExpander implements PreprocessPass {
 			if (p instanceof ServerboundSetCarriedItemPacket) {
 				return true;
 			}
-			if (isWorldAction(p) || p instanceof ServerboundPunchPacket || p instanceof ServerboundContainerClickPacket) {
+			if (PacketInspect.isWorldAction(p) || p instanceof ServerboundPunchPacket || p instanceof ServerboundContainerClickPacket) {
 				return false;
 			}
 		}
 		return false;
-	}
-
-	private static boolean hasWorldAction(List<Packet<?>> packets, int from, int to) {
-		for (int i = from; i < to; i++) {
-			if (isWorldAction(packets.get(i))) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	private static boolean isWorldAction(Packet<?> p) {
-		return p instanceof ServerboundUseItemOnPacket
-			|| p instanceof ServerboundUseItemPacket
-			|| p instanceof ServerboundAttackPacket
-			|| p instanceof ServerboundInteractPacket
-			|| p instanceof ServerboundPlayerActionPacket;
 	}
 }

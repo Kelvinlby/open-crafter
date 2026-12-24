@@ -1,12 +1,13 @@
 package mod.kelvinlby.opencrafter.encoder.pipeline;
 
 import mod.kelvinlby.opencrafter.encoder.EncoderLog;
+import mod.kelvinlby.opencrafter.encoder.config.Job;
+import mod.kelvinlby.opencrafter.encoder.config.RenderDevice;
+import mod.kelvinlby.opencrafter.encoder.config.ViaConfig;
 import mod.kelvinlby.opencrafter.encoder.format.McrecHeader;
 import mod.kelvinlby.opencrafter.encoder.format.Recording;
 import mod.kelvinlby.opencrafter.encoder.format.RecordingReader;
-import mod.kelvinlby.opencrafter.encoder.translate.ProtocolNormalizer;
-import mod.kelvinlby.opencrafter.encoder.translate.ViaRuntime;
-import net.minecraft.SharedConstants;
+import mod.kelvinlby.opencrafter.encoder.translate.RecordingTranslator;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -53,7 +54,6 @@ public final class EncodeMain {
 	}
 
 	private static boolean run(EncodeOptions options, WorkerLaunch launch, RenderDevice device) throws IOException, InterruptedException {
-		SharedConstants.tryDetectVersion();
 		Path output = options.output().toAbsolutePath();
 		Path work = output.resolve(WORK_DIR);
 		Files.createDirectories(work);
@@ -135,7 +135,7 @@ public final class EncodeMain {
 				}
 				seconds = SizeEstimate.capturedSeconds((clip.endMicros() - clip.startMicros()) / 1e6, options.config());
 			}
-			Path playable = nativeRecording(recording, header, work, name);
+			Path playable = nativeRecording(recording, header, work, name, options.config().via);
 			Job job = new Job(name, playable.toString(), source, episode.toString(), options.config(), clip);
 			return Optional.of(new JobScheduler.Planned(job, seconds));
 		} catch (Exception e) {
@@ -167,22 +167,19 @@ public final class EncodeMain {
 		return true;
 	}
 
-	private static Path nativeRecording(Recording recording, McrecHeader header, Path work, String name) throws IOException {
-		int nativeProtocol = SharedConstants.getProtocolVersion();
-		if (!ProtocolNormalizer.needsTranslation(header, nativeProtocol)) {
-			return recording.path();
-		}
-		Path translated = work.resolve("native").resolve(name + ".mcrec");
-		if (Files.isRegularFile(translated) && Files.getLastModifiedTime(translated).compareTo(Files.getLastModifiedTime(recording.path())) > 0) {
-			return translated;
-		}
+	private static Path nativeRecording(Recording recording, McrecHeader header, Path work, String name, ViaConfig via) throws IOException {
+		Path cacheDir = RecordingTranslator.resolveCacheDir(via, work.resolve("native"));
+		Path translated = via.cacheDir != null && !via.cacheDir.isBlank()
+			? RecordingTranslator.cacheTarget(cacheDir, recording.path())
+			: cacheDir.resolve(name + ".mcrec");
 		long started = System.nanoTime();
-		ViaRuntime.ensureStarted(work.resolve("via"));
-		ProtocolNormalizer.Result result = ProtocolNormalizer.normalize(recording, translated, nativeProtocol, SharedConstants.getCurrentVersion().name());
-		EncoderLog.LOGGER.info("Translated {} from {} ({} packets, {} untranslatable) in {} s", recording.baseName(), header.minecraftVersion(),
-			result.packetsIn(), result.failed(), Math.round((System.nanoTime() - started) / 1e9));
-		result.warnings().forEach(w -> EncoderLog.LOGGER.warn("  {}: {}", recording.baseName(), w));
-		return translated;
+		RecordingTranslator.Translated res = RecordingTranslator.ensureNative(recording, header, translated, work.resolve("via"), via);
+		if (res.translated() && !res.cached() && res.result() != null) {
+			EncoderLog.LOGGER.info("Translated {} from {} ({} packets, {} untranslatable) in {} s", recording.baseName(), header.minecraftVersion(),
+				res.result().packetsIn(), res.result().failed(), Math.round((System.nanoTime() - started) / 1e9));
+			res.result().warnings().forEach(w -> EncoderLog.LOGGER.warn("  {}: {}", recording.baseName(), w));
+		}
+		return res.playable();
 	}
 
 	private static synchronized String uniqueName(Set<String> taken, String base) {

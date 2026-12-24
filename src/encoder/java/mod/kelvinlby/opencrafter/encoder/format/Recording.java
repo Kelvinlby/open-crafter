@@ -11,6 +11,7 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalLong;
@@ -143,6 +144,41 @@ public final class Recording {
 			bytes += Files.size(path.resolve(segment.name()));
 		}
 		return bytes;
+	}
+
+	/** All backing files on disk for this recording (the tar, every segment file, and session.json if present). */
+	public List<Path> sourceFiles() {
+		if (Files.isDirectory(path)) {
+			List<Path> files = new ArrayList<>();
+			Path session = path.resolve("session.json");
+			if (Files.isRegularFile(session)) {
+				files.add(session);
+			}
+			for (SegmentSource segment : segments) {
+				files.add(path.resolve(segment.name()));
+			}
+			return List.copyOf(files);
+		}
+		if (path.getFileName().toString().endsWith(".tar")) {
+			return List.of(path);
+		}
+		List<Path> files = new ArrayList<>(segments.size());
+		for (SegmentSource segment : segments) {
+			files.add(path.resolveSibling(segment.name()));
+		}
+		return List.copyOf(files);
+	}
+
+	/** Newest modification time across all backing files of this recording. */
+	public FileTime latestModifiedTime() throws IOException {
+		FileTime newest = null;
+		for (Path file : sourceFiles()) {
+			FileTime mtime = Files.getLastModifiedTime(file);
+			if (newest == null || mtime.compareTo(newest) > 0) {
+				newest = mtime;
+			}
+		}
+		return newest != null ? newest : Files.getLastModifiedTime(path);
 	}
 
 	public RecordingReader reader() throws IOException {

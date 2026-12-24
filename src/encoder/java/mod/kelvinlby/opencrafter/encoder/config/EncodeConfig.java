@@ -1,4 +1,4 @@
-package mod.kelvinlby.opencrafter.encoder.pipeline;
+package mod.kelvinlby.opencrafter.encoder.config;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -57,6 +57,8 @@ public final class EncodeConfig {
 	public boolean useProfileMainHand = true;
 	/** Replay preprocessing options (cleaning client/bot quirks before rendering and labeling). */
 	public Preprocess preprocess = new Preprocess();
+	/** Optional ViaVersion/ViaBackwards protocol translation settings. */
+	public ViaConfig via = new ViaConfig();
 
 	public static final class Preprocess {
 		/** Master switch for all replay preprocessing stages. */
@@ -75,6 +77,23 @@ public final class EncodeConfig {
 		public boolean autoCloseInventory = true;
 		/** Snap large teleports and server setbacks instead of sweeping through terrain. */
 		public boolean snapTeleports = true;
+
+		/** Maximum distance (blocks) for incoming dig packets before being dropped as impossible reach. */
+		public double maxDigReachBlocks = 10.0;
+		/** Maximum eye-to-block distance (blocks) before an active dig is aborted as stale. */
+		public double maxActiveDigDistance = 8.0;
+		/** Ticks without a punch/dig packet before an active dig is aborted as abandoned. */
+		public int maxIdleDigTicks = 40;
+		/** Grace ticks while dragging/carrying before force-closing an auto-opened inventory screen. */
+		public int inventoryCloseGraceTicks = 20;
+		/** Maximum future ticks to inspect when searching for a reversing rotation excursion. */
+		public int rotationLookaheadTicks = 20;
+		/** Single-tick displacement (blocks) above which player movement snaps instead of colliding across terrain. */
+		public double teleportSnapDistance = 5.0;
+		/** Inclusive minimum valid world Y coordinate for offline slot-pruning dig checks. */
+		public int minWorldY = -64;
+		/** Exclusive upper world Y coordinate for offline slot-pruning dig checks. */
+		public int maxWorldY = 320;
 
 		public boolean slotPruningEnabled() {
 			return enabled && slotPruning;
@@ -102,6 +121,31 @@ public final class EncodeConfig {
 
 		public boolean snapTeleportsEnabled() {
 			return enabled && snapTeleports;
+		}
+
+		public Preprocess validated() {
+			if (!Double.isFinite(maxDigReachBlocks) || maxDigReachBlocks <= 0.0) {
+				throw new IllegalArgumentException("preprocess.maxDigReachBlocks must be finite and > 0");
+			}
+			if (!Double.isFinite(maxActiveDigDistance) || maxActiveDigDistance <= 0.0) {
+				throw new IllegalArgumentException("preprocess.maxActiveDigDistance must be finite and > 0");
+			}
+			if (maxIdleDigTicks < 0) {
+				throw new IllegalArgumentException("preprocess.maxIdleDigTicks must be >= 0");
+			}
+			if (inventoryCloseGraceTicks < 0) {
+				throw new IllegalArgumentException("preprocess.inventoryCloseGraceTicks must be >= 0");
+			}
+			if (rotationLookaheadTicks < 1) {
+				throw new IllegalArgumentException("preprocess.rotationLookaheadTicks must be >= 1");
+			}
+			if (!Double.isFinite(teleportSnapDistance) || teleportSnapDistance <= 0.0) {
+				throw new IllegalArgumentException("preprocess.teleportSnapDistance must be finite and > 0");
+			}
+			if (minWorldY >= maxWorldY) {
+				throw new IllegalArgumentException("preprocess.minWorldY must be < maxWorldY");
+			}
+			return this;
 		}
 	}
 
@@ -194,6 +238,11 @@ public final class EncodeConfig {
 		if (preprocess == null) {
 			preprocess = new Preprocess();
 		}
+		preprocess.validated();
+		if (via == null) {
+			via = new ViaConfig();
+		}
+		via.validated();
 		return this;
 	}
 

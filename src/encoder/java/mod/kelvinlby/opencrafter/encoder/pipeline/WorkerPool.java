@@ -1,10 +1,10 @@
 package mod.kelvinlby.opencrafter.encoder.pipeline;
 
 import mod.kelvinlby.opencrafter.encoder.EncoderLog;
+import mod.kelvinlby.opencrafter.encoder.config.Job;
+import mod.kelvinlby.opencrafter.encoder.config.RenderDevice;
 
 import java.io.IOException;
-import java.io.RandomAccessFile;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -12,25 +12,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
-import java.util.stream.Stream;
 
 /**
  * Runs jobs in worker clients, {@code workers} at a time, as the {@link JobScheduler} lets them
- * start. Each worker slot keeps one game directory (made once from the profile) and starts a fresh
- * client per job, so a crash costs one recording. A worker that makes no progress (no log output,
- * no episode output) for the stall limit is killed; a failed job is retried from scratch.
- *
- * <p>No unfinished episode is left behind: a job that fails for good, or runs out of disk, has its
- * episode folder deleted. A job that ran out of disk is not retried but left pending; when free
- * space drops below half the reserve (estimates were too low), the running job with the most left
- * to write is stopped and left pending, so the others can finish.
+ * start. Delegates process supervision and log tail diagnostics to {@link WorkerProcessMonitor}.
  */
 final class WorkerPool {
-	private static final long POLL_MILLIS = 2_000;
 	private static final long SPACE_CHECK_MILLIS = 5_000;
-	private static final int LOG_TAIL_BYTES = 64 * 1024;
-	private static final String NO_SPACE = "No space left on device";
 
 	private final EncodeOptions options;
 	private final WorkerLaunch launch;
@@ -49,7 +37,7 @@ final class WorkerPool {
 		this.workDir = workDir;
 		this.report = report;
 		this.scheduler = scheduler;
-		Runtime.getRuntime().addShutdownHook(new Thread(() -> running.values().forEach(WorkerPool::terminate)));
+		Runtime.getRuntime().addShutdownHook(new Thread(() -> running.values().forEach(WorkerProcessMonitor::terminate)));
 	}
 
 	/** Runs jobs until the scheduler has none left that fit. */
@@ -89,7 +77,7 @@ final class WorkerPool {
 					EncoderLog.LOGGER.warn("Output disk almost full: stopping {} to let the others finish", lease.job().name());
 					Process process = running.get(lease);
 					if (process != null) {
-						terminate(process);
+						WorkerProcessMonitor.terminate(process);
 					}
 				});
 			}
@@ -108,7 +96,7 @@ final class WorkerPool {
 			EncodeOptions.Display selected = display;
 			failure = attempt(slot, gameDir, lease, attempt, selected);
 			if (failure != null && !lease.evicted() && selected == EncodeOptions.Display.OFFSCREEN
-				&& needsVirtualDisplay(logTail(logOf(job)))) {
+				&& WorkerProcessMonitor.needsVirtualDisplay(WorkerProcessMonitor.logTail(logOf(job)))) {
 				// Some Vulkan drivers cannot create a headless surface. Xvfb supplies only
 				// the window, retaining the selected hardware and the profile's backend.
 				display = EncodeOptions.Display.XVFB;
@@ -161,7 +149,7 @@ final class WorkerPool {
 	}
 
 	private boolean ranOutOfSpace(Job job) {
-		return scheduler.lowOnSpace() || logTail(logOf(job)).contains(NO_SPACE);
+		return scheduler.lowOnSpace() || WorkerProcessMonitor.containsNoSpace(logOf(job));
 	}
 
 	/** @return null on success, otherwise why it failed */
@@ -179,7 +167,9 @@ final class WorkerPool {
 			Process process = launch.process(gameDir, jobFile, job.config(), selected, device, log).start();
 			running.put(lease, process);
 			try {
-				return lease.evicted() ? stop(process) : waitFor(process, log, job.outputPath());
+				return lease.evicted()
+					? WorkerProcessMonitor.stopForDiskSpace(process)
+					: WorkerProcessMonitor.waitFor(process, log, job.outputPath(), options.stallMinutes());
 			} finally {
 				running.remove(lease);
 			}
@@ -188,76 +178,15 @@ final class WorkerPool {
 		}
 	}
 
-	private static void terminate(Process process) {
-		// xvfb-run wraps both the virtual display and the JVM. Include ffmpeg as well.
-		process.descendants().forEach(ProcessHandle::destroyForcibly);
-		process.destroyForcibly();
-	}
-
-	private static String stop(Process process) throws InterruptedException {
-		terminate(process);
-		process.waitFor();
-		return "stopped: the output disk is almost full";
-	}
-
-	private String waitFor(Process process, Path log, Path episode) throws InterruptedException, IOException {
-		long lastProgress = System.nanoTime();
-		long lastSignal = -1;
-		long stallNanos = TimeUnit.MINUTES.toNanos(options.stallMinutes());
-		while (!process.waitFor(POLL_MILLIS, TimeUnit.MILLISECONDS)) {
-			long signal = Files.size(log) + newestModification(episode);
-			if (signal != lastSignal) {
-				lastSignal = signal;
-				lastProgress = System.nanoTime();
-			} else if (System.nanoTime() - lastProgress > stallNanos) {
-				terminate(process);
-				process.waitFor();
-				return "no progress for " + options.stallMinutes() + " min; killed (see " + log + ")";
-			}
-		}
-		if (process.exitValue() != 0) {
-			String reason = logTail(log).lines().filter(line -> line.contains("java.io.IOException: "))
-				.map(line -> line.substring(line.indexOf("java.io.IOException: ") + "java.io.IOException: ".length()))
-				.reduce((first, last) -> last).orElse("worker exited with " + process.exitValue());
-			return reason + " (see " + log + ")";
-		}
-		if (!Files.isRegularFile(episode.resolve("episode.json"))) {
-			return "worker exited without finishing the episode (see " + log + ")";
-		}
-		return null;
-	}
-
 	private Path logOf(Job job) {
 		return workDir.resolve("logs").resolve(job.name() + ".log");
 	}
 
 	static boolean needsVirtualDisplay(String log) {
-		return log.contains("Failed to create window surface: VK_EXT_headless_surface");
-	}
-
-	private static String logTail(Path log) {
-		try (RandomAccessFile file = new RandomAccessFile(log.toFile(), "r")) {
-			long length = file.length();
-			byte[] tail = new byte[(int) Math.min(length, LOG_TAIL_BYTES)];
-			file.seek(length - tail.length);
-			file.readFully(tail);
-			String text = new String(tail, StandardCharsets.UTF_8);
-			return text.substring(Math.max(0, text.lastIndexOf("=== attempt ")));
-		} catch (IOException e) {
-			return "";
-		}
+		return WorkerProcessMonitor.needsVirtualDisplay(log);
 	}
 
 	private static String gigabytes(long bytes) {
 		return String.format(java.util.Locale.ROOT, "%.1f", bytes / (double) (1L << 30));
-	}
-
-	private static long newestModification(Path dir) throws IOException {
-		if (!Files.isDirectory(dir)) {
-			return 0;
-		}
-		try (Stream<Path> files = Files.list(dir)) {
-			return files.mapToLong(f -> f.toFile().lastModified() + f.toFile().length()).max().orElse(0);
-		}
 	}
 }

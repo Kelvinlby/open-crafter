@@ -1,6 +1,6 @@
 package mod.kelvinlby.opencrafter.encoder.output;
 
-import mod.kelvinlby.opencrafter.encoder.pipeline.EncodeConfig;
+import mod.kelvinlby.opencrafter.encoder.config.EncodeConfig;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;

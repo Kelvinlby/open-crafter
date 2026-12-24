@@ -1,4 +1,4 @@
-package mod.kelvinlby.opencrafter.encoder.pipeline;
+package mod.kelvinlby.opencrafter.encoder.config;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;

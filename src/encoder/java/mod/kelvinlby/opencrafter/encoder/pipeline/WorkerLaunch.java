@@ -1,6 +1,9 @@
 package mod.kelvinlby.opencrafter.encoder.pipeline;
 
 import com.google.gson.Gson;
+import mod.kelvinlby.opencrafter.encoder.config.EncodeConfig;
+import mod.kelvinlby.opencrafter.encoder.config.Job;
+import mod.kelvinlby.opencrafter.encoder.config.RenderDevice;
 
 import java.io.File;
 import java.io.IOException;

@@ -1,5 +1,7 @@
 package mod.kelvinlby.opencrafter.encoder.pipeline;
 
+import mod.kelvinlby.opencrafter.encoder.config.EncodeConfig;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;

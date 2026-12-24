@@ -1,7 +1,9 @@
 package mod.kelvinlby.opencrafter.encoder.quality;
 
+import mod.kelvinlby.opencrafter.encoder.config.LabelConfig;
 import mod.kelvinlby.opencrafter.encoder.format.Phase;
 import mod.kelvinlby.opencrafter.encoder.format.Rec;
+import mod.kelvinlby.opencrafter.encoder.format.VarInts;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -19,8 +21,17 @@ final class GameplayEvents {
 
 	record Placement(long use, long update) {}
 
+	private final transient LabelConfig config;
 	private transient int player = -1;
 	private final transient Map<Long, Long> uses = new HashMap<>();
+
+	GameplayEvents() {
+		this(new LabelConfig());
+	}
+
+	GameplayEvents(LabelConfig config) {
+		this.config = config;
+	}
 
 	void accept(Rec rec) {
 		if (rec.gap()) throw new IllegalArgumentException("Packet gap");
@@ -38,7 +49,7 @@ final class GameplayEvents {
 							long packed = ByteBuffer.wrap(data).getLong(2);
 							int y = (int) (packed & 0xFFF);
 							if (y >= 2048) y -= 4096;
-							inWorld = y >= -64 && y <= 320;
+							inWorld = y >= config.minWorldY && y <= config.maxWorldY;
 						}
 						if (inWorld) digging.add(time);
 					}
@@ -46,8 +57,8 @@ final class GameplayEvents {
 				}
 				case 66 -> {
 					var in = ByteBuffer.wrap(data).position(1);
-					varInt(in); // hand
-					uses.put(adjacent(in.getLong(), varInt(in)), time);
+					VarInts.readVarInt(in); // hand
+					uses.put(adjacent(in.getLong(), VarInts.readVarInt(in)), time);
 				}
 			}
 		} else {
@@ -64,28 +75,18 @@ final class GameplayEvents {
 	private void blockUpdate(ByteBuffer in, long time) {
 		Long use = uses.remove(in.getLong());
 		// A non-air state at the clicked face supports placement but can also be a correction.
-		if (use != null && time >= use && time - use <= 500_000 && varInt(in) > 0) {
+		if (use != null && time >= use && time - use <= config.placementConfirmMicros && VarInts.readVarInt(in) > 0) {
 			placements.add(new Placement(use, time));
 		}
 	}
 
 	private void damage(ByteBuffer in, long time) {
-		int victim = varInt(in);
-		varInt(in); // damage type
-		int cause = varInt(in) - 1;
+		int victim = VarInts.readVarInt(in);
+		VarInts.readVarInt(in); // damage type
+		int cause = VarInts.readVarInt(in) - 1;
 		if (player < 0 || cause < 0 || victim == cause) return;
 		if (cause == player) dealt.add(time);
 		if (victim == player) received.add(time);
-	}
-
-	private static int varInt(ByteBuffer in) {
-		int result = 0;
-		for (int shift = 0; shift < 35; shift += 7) {
-			byte b = in.get();
-			result |= (b & 127) << shift;
-			if (b >= 0) return result;
-		}
-		throw new IllegalArgumentException("Invalid VarInt");
 	}
 
 	// Packed BlockPos uses 26 bits for X, 26 for Z and 12 for Y. Avoid carry between fields.

@@ -1,6 +1,7 @@
 package mod.kelvinlby.opencrafter.encoder.pipeline;
 
-import net.minecraft.SharedConstants;
+import mod.kelvinlby.opencrafter.encoder.config.EncodeConfig;
+import mod.kelvinlby.opencrafter.encoder.config.RenderDevice;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -55,6 +56,25 @@ class RenderDeviceTest {
 	}
 
 	@Test
+	void envPatchProducesDeclarativeSetAndUnset() throws IOException {
+		RenderDevice.EnvPatch autoPatch = RenderDevice.resolve("auto").envPatch();
+		assertTrue(autoPatch.set().isEmpty());
+		assertTrue(autoPatch.unset().isEmpty());
+
+		RenderDevice.EnvPatch cpuPatch = RenderDevice.resolve("cpu").envPatch();
+		assertEquals("true", cpuPatch.set().get("LIBGL_ALWAYS_SOFTWARE"));
+		assertEquals("llvmpipe", cpuPatch.set().get("GALLIUM_DRIVER"));
+		assertTrue(cpuPatch.unset().contains("DRI_PRIME"));
+		assertFalse(cpuPatch.unset().contains("LIBGL_ALWAYS_SOFTWARE"));
+
+		RenderDevice.EnvPatch amdPatch = AMD.envPatch();
+		assertEquals("pci-0000_0c_00_0", amdPatch.set().get("DRI_PRIME"));
+		assertEquals("1", amdPatch.set().get("MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE"));
+		assertTrue(amdPatch.unset().contains("LIBGL_ALWAYS_SOFTWARE"));
+		assertTrue(amdPatch.unset().contains("__GLX_VENDOR_LIBRARY_NAME"));
+	}
+
+	@Test
 	void cpuUsesSoftwareForRenderingAndEncoding() throws IOException {
 		var env = new HashMap<String, String>();
 		RenderDevice cpu = RenderDevice.resolve("cpu");
@@ -71,14 +91,18 @@ class RenderDeviceTest {
 
 	@Test
 	void workerOverridesAreLocalAndSurviveAFreshProfile(@TempDir Path dir) throws IOException {
-		SharedConstants.tryDetectVersion();
 		Path profile = dir.resolve("profile");
 		Path worker = dir.resolve("worker");
-		WorkerProfile.prepare(profile, worker, "vulkan");
+		// Non-existent explicit profile fails fast instead of silently creating an empty directory.
+		assertThrows(IOException.class, () -> WorkerProfile.prepare(profile, worker, "vulkan"));
+
+		// Null profile creates a fresh isolated worker directory cleanly.
+		WorkerProfile.prepare(null, worker, "vulkan");
 		List<String> fresh = Files.readAllLines(worker.resolve("options.txt"));
 		assertTrue(fresh.contains("onboardAccessibility:false"));
 		assertTrue(fresh.contains("preferredGraphicsBackend:\"vulkan\""));
 		assertTrue(fresh.stream().anyMatch(line -> line.startsWith("version:")));
+
 		Files.createDirectory(profile);
 		String original = "fullscreen:true\noverrideWidth:1024\npreferredGraphicsBackend:\"opengl\"\n";
 		Files.writeString(profile.resolve("options.txt"), original);
@@ -88,6 +112,41 @@ class RenderDeviceTest {
 		assertTrue(copy.contains("preferredGraphicsBackend:\"opengl\""));
 		assertFalse(copy.contains("overrideWidth:"));
 		assertEquals(original, Files.readString(profile.resolve("options.txt")));
+	}
+
+	@Test
+	void workerProfileSkipsAuthAndRuntimeDirsAndSurvivesBrokenSymlinks(@TempDir Path dir) throws IOException {
+		Path profile = Files.createDirectory(dir.resolve("profile"));
+		Files.writeString(profile.resolve("options.txt"), "fov:0.6\n");
+		Files.createDirectories(profile.resolve("config"));
+		Files.writeString(profile.resolve("config/mod.json"), "{\"ok\":true}");
+		// Auth & account files must never be copied
+		for (String auth : List.of("launcher_accounts.json", "launcher_profiles.json", "usercache.json",
+			"realms_persistence.json", "usernamecache.json")) {
+			Files.writeString(profile.resolve(auth), "secret");
+		}
+		// Heavy runtime dirs must never be copied
+		for (String heavy : List.of("assets", "libraries", "versions", "runtime", "natives", ".fabric",
+			".mixin.out", "replay_recordings", "schematics", "backups", "webcache2")) {
+			Path sub = Files.createDirectory(profile.resolve(heavy));
+			Files.writeString(sub.resolve("data.bin"), "heavy");
+		}
+		// Dangling symlinks (top-level and nested) must be skipped safely without throwing
+		Files.createSymbolicLink(profile.resolve("broken-top.txt"), dir.resolve("does-not-exist-1"));
+		Files.createSymbolicLink(profile.resolve("config/broken-nested.txt"), dir.resolve("does-not-exist-2"));
+
+		Path worker = dir.resolve("worker");
+		WorkerProfile.prepare(profile, worker, "profile");
+
+		assertTrue(Files.isRegularFile(worker.resolve("config/mod.json")));
+		assertFalse(Files.exists(worker.resolve("launcher_accounts.json")));
+		assertFalse(Files.exists(worker.resolve("usercache.json")));
+		assertFalse(Files.exists(worker.resolve("assets")));
+		assertFalse(Files.exists(worker.resolve("libraries")));
+		assertFalse(Files.exists(worker.resolve(".fabric")));
+		assertFalse(Files.exists(worker.resolve("replay_recordings")));
+		assertFalse(Files.exists(worker.resolve("broken-top.txt"), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+		assertFalse(Files.exists(worker.resolve("config/broken-nested.txt"), java.nio.file.LinkOption.NOFOLLOW_LINKS));
 	}
 
 	@Test

@@ -3,7 +3,7 @@
 	"id": "open-crafter-encoder",
 	"version": "${version}",
 	"name": "Open Crafter recording encoder",
-	"description": "Development tool, never shipped: replays packet recordings headlessly and writes datasets with open-crafter's sensors. Inert unless started by the encoder.",
+	"description": "Headless packet-recording encoding engine for open-crafter: replays recordings headlessly and writes datasets with open-crafter's sensors. Inert unless started by the encoder.",
 	"authors": ["Kelvin"],
 	"license": "GPL-3.0-or-later",
 	"environment": "client",

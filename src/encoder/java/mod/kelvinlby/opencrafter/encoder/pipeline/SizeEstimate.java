@@ -1,5 +1,6 @@
 package mod.kelvinlby.opencrafter.encoder.pipeline;
 
+import mod.kelvinlby.opencrafter.encoder.config.EncodeConfig;
 import mod.kelvinlby.opencrafter.encoder.format.McrecHeader;
 import mod.kelvinlby.opencrafter.encoder.format.Recording;
 

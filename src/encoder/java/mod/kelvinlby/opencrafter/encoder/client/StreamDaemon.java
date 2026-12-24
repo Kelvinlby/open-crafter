@@ -1,14 +1,13 @@
 package mod.kelvinlby.opencrafter.encoder.client;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.systems.RenderSystem;
 import mod.kelvinlby.opencrafter.encoder.EncoderLog;
+import mod.kelvinlby.opencrafter.encoder.config.Job;
 import mod.kelvinlby.opencrafter.encoder.format.McrecHeader;
+import mod.kelvinlby.opencrafter.encoder.output.EpisodeMetadataJson;
 import mod.kelvinlby.opencrafter.encoder.output.StreamFrameSink;
 import mod.kelvinlby.opencrafter.encoder.output.StreamProtocol;
-import mod.kelvinlby.opencrafter.encoder.pipeline.Job;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import org.jspecify.annotations.Nullable;
@@ -28,8 +27,6 @@ import java.util.concurrent.BlockingQueue;
  * {@code READY}, {@code EPISODE_START}, {@code FRAME}, {@code EPISODE_END} and {@code JOB_ERROR}.
  */
 final class StreamDaemon implements AutoCloseable {
-	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().serializeSpecialFloatingPointValues().create();
-
 	private final SocketChannel channel;
 	private final BlockingQueue<Job> pendingJobs = new ArrayBlockingQueue<>(4);
 	private final Thread reader;
@@ -90,36 +87,17 @@ final class StreamDaemon implements AutoCloseable {
 	}
 
 	void sendEpisodeStart(Job job, McrecHeader header) throws IOException {
-		JsonObject start = new JsonObject();
-		start.addProperty("format", "open-crafter-stream/1");
-		start.addProperty("name", job.name());
-		start.addProperty("source", job.source());
-		start.add("recording", EpisodeSummary.recordingInfo(header));
-		if (job.clip() != null) {
-			start.add("clip", GSON.toJsonTree(job.clip()));
-		}
-		start.addProperty("replayed_with", SharedConstants.getCurrentVersion().name());
 		var device = RenderSystem.getDevice().getDeviceInfo();
-		start.addProperty("renderer", device.name());
-		start.addProperty("graphics_backend", device.backendName());
-		start.add("config", GSON.toJsonTree(job.config()));
+		JsonObject start = EpisodeMetadataJson.episodeHeader(
+			"open-crafter-stream/1", job, header, SharedConstants.getCurrentVersion().name(),
+			device.name(), device.backendName());
 		StreamProtocol.writeJson(channel, StreamProtocol.MSG_EPISODE_START, start);
 	}
 
 	void sendEpisodeEnd(Job job, long frames, boolean cancelled, ReplayStats stats, Map<String, Long> preprocessStats,
 						long s2cDecodeErrors, long c2sDecodeErrors, long gaps, List<String> warnings) throws IOException {
-		JsonObject end = new JsonObject();
-		end.addProperty("name", job.name());
-		end.addProperty("frames", frames);
-		end.addProperty("cancelled", cancelled);
-		end.add("stats", GSON.toJsonTree(stats.toMap()));
-		end.add("preprocess", GSON.toJsonTree(preprocessStats));
-		JsonObject problems = new JsonObject();
-		problems.addProperty("s2c_decode_errors", s2cDecodeErrors);
-		problems.addProperty("c2s_decode_errors", c2sDecodeErrors);
-		problems.addProperty("recording_gaps", gaps);
-		problems.add("recording_warnings", GSON.toJsonTree(warnings));
-		end.add("problems", problems);
+		JsonObject end = EpisodeMetadataJson.episodeEnd(
+			job, frames, cancelled, stats.toMap(), preprocessStats, s2cDecodeErrors, c2sDecodeErrors, gaps, warnings);
 		StreamProtocol.writeJson(channel, StreamProtocol.MSG_EPISODE_END, end);
 	}
 

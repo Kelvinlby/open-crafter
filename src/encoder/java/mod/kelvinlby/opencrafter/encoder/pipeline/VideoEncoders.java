@@ -1,6 +1,8 @@
 package mod.kelvinlby.opencrafter.encoder.pipeline;
 
 import mod.kelvinlby.opencrafter.encoder.EncoderLog;
+import mod.kelvinlby.opencrafter.encoder.config.EncodeConfig;
+import mod.kelvinlby.opencrafter.encoder.config.RenderDevice;
 
 import java.io.IOException;
 import java.util.List;

@@ -1,6 +1,6 @@
 package mod.kelvinlby.opencrafter.encoder.preprocess;
 
-import mod.kelvinlby.opencrafter.encoder.pipeline.EncodeConfig;
+import mod.kelvinlby.opencrafter.encoder.config.EncodeConfig;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.Packet;
@@ -139,5 +139,23 @@ class ReplayPreprocessorTest {
 		ReplayPreprocessor.Result r2 = preprocessor.processTick(List.of(swap), ctx());
 		assertTrue(r2.packets().isEmpty());
 		assertEquals(1L, preprocessor.stats(0, 0, 0).get("offhand_airplaces_rewritten"));
+	}
+
+	@Test
+	void wiresNumericPreprocessReachAndLookaheadSettings() {
+		EncodeConfig.Preprocess tight = new EncodeConfig.Preprocess();
+		tight.maxDigReachBlocks = 4.0;
+		tight.rotationLookaheadTicks = 5;
+		ReplayPreprocessor preprocessor = new ReplayPreprocessor(tight, PreprocessPlan.PASSTHROUGH);
+		assertEquals(5, preprocessor.lookaheadTicks());
+
+		// Eye is at (10.5, 65.62, 10.5). Block (16, 65, 10) is ~6 blocks away: dropped under 4.0 reach, kept under default 10.0.
+		Packet<?> midRange = new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK,
+			new BlockPos(16, 65, 10), Direction.UP);
+		assertEquals(0, preprocessor.processTick(List.of(midRange), ctx()).packets().size());
+
+		ReplayPreprocessor defaultPrep = new ReplayPreprocessor(new EncodeConfig.Preprocess(), PreprocessPlan.PASSTHROUGH);
+		assertEquals(20, defaultPrep.lookaheadTicks());
+		assertEquals(1, defaultPrep.processTick(List.of(midRange), ctx()).packets().size());
 	}
 }

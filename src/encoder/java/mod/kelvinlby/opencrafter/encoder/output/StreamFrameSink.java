@@ -4,14 +4,11 @@ import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.channels.ByteChannel;
-import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Streams captured replay frames directly over a local {@link ByteChannel} without disk I/O or
@@ -26,7 +23,7 @@ public final class StreamFrameSink implements FrameSink {
 	private final ByteChannel channel;
 	private final boolean rgbAlpha;
 	private final BlockingQueue<CapturedFrame> queue = new ArrayBlockingQueue<>(QUEUE_FRAMES);
-	private final Map<String, ArrayDeque<ByteBuffer>> pool = new ConcurrentHashMap<>();
+	private final DirectBufferPool pool = new DirectBufferPool(QUEUE_FRAMES + 4);
 	private final byte[] scratch = new byte[SCRATCH_BYTES];
 	private final byte[] rgbScratch = new byte[(SCRATCH_BYTES / 4) * 3];
 	private final Thread thread;
@@ -43,15 +40,7 @@ public final class StreamFrameSink implements FrameSink {
 
 	@Override
 	public ByteBuffer borrow(String stream, int bytes) {
-		ArrayDeque<ByteBuffer> free = pool.computeIfAbsent(stream, s -> new ArrayDeque<>());
-		ByteBuffer buffer;
-		synchronized (free) {
-			buffer = free.poll();
-		}
-		if (buffer == null || buffer.capacity() != bytes) {
-			buffer = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN);
-		}
-		return buffer.clear();
+		return pool.borrow(stream, bytes);
 	}
 
 	@Override
@@ -147,14 +136,7 @@ public final class StreamFrameSink implements FrameSink {
 	}
 
 	private void returnBuffers(CapturedFrame frame) {
-		for (Map.Entry<String, ByteBuffer> entry : frame.streams().entrySet()) {
-			ArrayDeque<ByteBuffer> free = pool.computeIfAbsent(entry.getKey(), s -> new ArrayDeque<>());
-			synchronized (free) {
-				if (free.size() < QUEUE_FRAMES + 4) {
-					free.push(entry.getValue());
-				}
-			}
-		}
+		pool.giveBackAll(frame.streams());
 	}
 
 	private void rethrowFailure() {

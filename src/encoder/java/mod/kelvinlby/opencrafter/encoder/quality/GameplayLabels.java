@@ -1,5 +1,6 @@
 package mod.kelvinlby.opencrafter.encoder.quality;
 
+import mod.kelvinlby.opencrafter.encoder.config.LabelConfig;
 import mod.kelvinlby.opencrafter.encoder.format.RecordingClip;
 
 import java.util.ArrayList;
@@ -39,23 +40,36 @@ final class GameplayLabels {
 	}
 
 	static Row classify(RecordingClip clip, Activity activity, GameplayEvents events) {
+		return classify(clip, activity, events, new LabelConfig());
+	}
+
+	static Row classify(RecordingClip clip, Activity activity, GameplayEvents events, LabelConfig config) {
+		config.validated();
 		long start = clip.startMicros();
 		long offset = start - activity.loaded;
-		if (activity.loaded < 0 || offset < 0 || offset % SECOND != 0) {
+		if (activity.loaded < 0 || offset < 0) {
+			throw new IllegalArgumentException("Clip starts before the player loaded");
+		}
+		if (config.requireSecondAlignedClips && offset % SECOND != 0) {
 			throw new IllegalArgumentException("Expected a filter-generated start on the loaded clock");
 		}
 		int first = Math.toIntExact(offset / SECOND);
 		int size = Math.toIntExact(Math.ceilDiv(clip.endMicros() - start, SECOND));
-		List<Activity.Sample> samples = activity.samples.subList(first, first + size);
+		if (activity.samples.isEmpty()) {
+			throw new IllegalArgumentException("Activity has no samples for clip");
+		}
+		List<Activity.Sample> samples = new ArrayList<>(size);
 		Bin[] bins = new Bin[size];
 		for (int i = 0; i < size; i++) {
+			Activity.Sample sample = activity.samples.get(Math.min(first + i, activity.samples.size() - 1));
+			samples.add(sample);
 			bins[i] = new Bin();
-			bins[i].path = samples.get(i).path;
+			bins[i].path = sample.path;
 		}
 		addEvents(clip, events, bins);
 		Evidence[] evidence = new Evidence[size];
-		for (int i = 0; i < size; i++) evidence[i] = classifySecond(bins, samples, i);
-		return summarize(clip, evidence);
+		for (int i = 0; i < size; i++) evidence[i] = classifySecond(bins, samples, i, config);
+		return summarize(clip, evidence, config);
 	}
 
 	private static int index(RecordingClip clip, long time) {
@@ -72,10 +86,11 @@ final class GameplayLabels {
 		for (long t : events.digging) if (clip.contains(t)) bins[index(clip, t)].digging++;
 	}
 
-	private static Evidence classifySecond(Bin[] bins, List<Activity.Sample> samples, int i) {
-		int start = Math.max(0, i - 4), end = Math.min(i + 5, bins.length);
+	private static Evidence classifySecond(Bin[] bins, List<Activity.Sample> samples, int i, LabelConfig config) {
+		int radius = config.windowRadiusSeconds;
+		int start = Math.max(0, i - radius), end = Math.min(i + radius + 1, bins.length);
 		int fights = 0, placements = 0, digging = 0, moving = 0;
-		int nearestFight = 5, nearestPlacement = 5;
+		int nearestFight = radius + 1, nearestPlacement = radius + 1;
 		double path = 0;
 		for (int j = start; j < end; j++) {
 			Bin bin = bins[j];
@@ -88,7 +103,7 @@ final class GameplayLabels {
 				nearestPlacement = Math.min(nearestPlacement, Math.abs(i - j));
 			}
 			if (bin.digging > 0) digging++;
-			if (bin.path >= 0.5) moving++;
+			if (bin.path >= config.movementStepBlocks) moving++;
 			path += bin.path;
 		}
 		if (nearestFight <= 2 || fights >= 2) return Evidence.fight;
@@ -96,9 +111,9 @@ final class GameplayLabels {
 		var from = samples.get(start);
 		var to = samples.get(end - 1);
 		double net = from.positioned && to.positioned ? from.distance(to) : 0;
-		if (digging >= 2 && net < 8) return Evidence.blockWork;
-		if (moving >= 2 && (net >= 4 || path >= 12)) return Evidence.movement;
-		return path >= 1 ? Evidence.slightMotion : Evidence.noSignal;
+		if (digging >= 2 && net < config.digMaxNetBlocks) return Evidence.blockWork;
+		if (moving >= 2 && (net >= config.travelNetBlocks || path >= config.travelPathBlocks)) return Evidence.movement;
+		return path >= config.slightMotionBlocks ? Evidence.slightMotion : Evidence.noSignal;
 	}
 
 	private static Label clipPrior(Evidence[] evidence) {
@@ -122,16 +137,16 @@ final class GameplayLabels {
 		return winner;
 	}
 
-	private static Row summarize(RecordingClip clip, Evidence[] evidence) {
+	private static Row summarize(RecordingClip clip, Evidence[] evidence, LabelConfig config) {
 		List<Span> spans = new ArrayList<>();
 		var durations = new EnumMap<Label, Long>(Label.class);
-		Label prior = clipPrior(evidence);
+		Label prior = config.enableClipPriorFallback ? clipPrior(evidence) : null;
 		long supported = 0;
 		for (int i = 0; i < evidence.length; i++) {
 			Evidence kind = evidence[i];
 			Label label = kind.label;
 			if (!kind.supported) {
-				Label nearby = nearby(evidence, i);
+				Label nearby = config.enableContextFallback ? nearby(evidence, i, config.contextRadiusSeconds) : null;
 				if (nearby != null) {
 					kind = Evidence.context;
 					label = nearby;
@@ -156,8 +171,8 @@ final class GameplayLabels {
 		return new Row(clip, dominant, supported, spans);
 	}
 
-	private static Label nearby(Evidence[] evidence, int i) {
-		for (int d = 1; d <= 5; d++) {
+	private static Label nearby(Evidence[] evidence, int i, int radius) {
+		for (int d = 1; d <= radius; d++) {
 			if (i >= d && evidence[i - d].supported) return evidence[i - d].label;
 			if (i + d < evidence.length && evidence[i + d].supported) return evidence[i + d].label;
 		}

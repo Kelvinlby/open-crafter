@@ -1,5 +1,7 @@
 package mod.kelvinlby.opencrafter.encoder.pipeline;
 
+import mod.kelvinlby.opencrafter.encoder.config.Job;
+
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;

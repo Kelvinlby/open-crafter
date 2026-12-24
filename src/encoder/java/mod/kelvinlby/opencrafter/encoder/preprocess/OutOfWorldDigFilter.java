@@ -10,9 +10,18 @@ import java.util.Map;
 
 /** Drops out-of-world or impossible-reach dummy digging packets (e.g. {@code y = -999}). */
 public final class OutOfWorldDigFilter implements PreprocessPass {
-	private static final double MAX_DIG_REACH_SQ = 100.0; // 10 blocks
+	public static final double DEFAULT_MAX_DIG_REACH_BLOCKS = 10.0;
 
+	private final double maxDigReachSq;
 	private long dropped;
+
+	public OutOfWorldDigFilter() {
+		this(DEFAULT_MAX_DIG_REACH_BLOCKS);
+	}
+
+	public OutOfWorldDigFilter(double maxDigReachBlocks) {
+		this.maxDigReachSq = maxDigReachBlocks * maxDigReachBlocks;
+	}
 
 	@Override
 	public List<Packet<?>> process(List<Packet<?>> packets, PreprocessContext ctx) {
@@ -36,7 +45,7 @@ public final class OutOfWorldDigFilter implements PreprocessPass {
 		out.put("out_of_world_digs_dropped", dropped);
 	}
 
-	private static boolean isDroppedDig(Packet<?> packet, PreprocessContext ctx) {
+	private boolean isDroppedDig(Packet<?> packet, PreprocessContext ctx) {
 		if (!(packet instanceof ServerboundPlayerActionPacket action)) {
 			return false;
 		}
@@ -47,8 +56,8 @@ public final class OutOfWorldDigFilter implements PreprocessPass {
 		};
 	}
 
-	private static boolean isOutOfWorldOrFar(BlockPos pos, PreprocessContext ctx) {
+	private boolean isOutOfWorldOrFar(BlockPos pos, PreprocessContext ctx) {
 		int y = pos.getY();
-		return y < ctx.minY() || y >= ctx.maxY() || pos.distToCenterSqr(ctx.eyePos()) > MAX_DIG_REACH_SQ;
+		return y < ctx.minY() || y >= ctx.maxY() || pos.distToCenterSqr(ctx.eyePos()) > maxDigReachSq;
 	}
 }

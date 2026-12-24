@@ -20,10 +20,6 @@ final class Activity {
 			double dx = x - other.x, dy = y - other.y, dz = z - other.z;
 			return Math.sqrt(dx * dx + dy * dy + dz * dz);
 		}
-
-		boolean quiet() {
-			return path < 0.08 && turn < 1 && keys == 0 && actions == 0;
-		}
 	}
 
 	final List<Sample> samples = new ArrayList<>();

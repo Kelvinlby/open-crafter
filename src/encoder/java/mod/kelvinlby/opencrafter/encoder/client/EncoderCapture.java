@@ -3,8 +3,8 @@ package mod.kelvinlby.opencrafter.encoder.client;
 import mod.kelvinlby.opencrafter.api.Args;
 import mod.kelvinlby.opencrafter.api.ModContext;
 import mod.kelvinlby.opencrafter.api.handler.HandlerRegistry;
+import mod.kelvinlby.opencrafter.encoder.config.Job;
 import mod.kelvinlby.opencrafter.encoder.output.EpisodeWriter;
-import mod.kelvinlby.opencrafter.encoder.pipeline.Job;
 
 import java.io.IOException;
 import java.util.List;

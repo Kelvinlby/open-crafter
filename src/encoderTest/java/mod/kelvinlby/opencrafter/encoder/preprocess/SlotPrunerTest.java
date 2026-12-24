@@ -1,6 +1,6 @@
 package mod.kelvinlby.opencrafter.encoder.preprocess;
 
-import mod.kelvinlby.opencrafter.encoder.pipeline.EncodeConfig;
+import mod.kelvinlby.opencrafter.encoder.config.EncodeConfig;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.Packet;
@@ -25,7 +25,7 @@ class SlotPrunerTest {
 
 	@Test
 	void collapsesScaffoldSilentSwapsIntoContinuousBlockHold() {
-		SlotPruner.Builder b = new SlotPruner.Builder();
+		SlotDwellPlan.Builder b = new SlotDwellPlan.Builder();
 		b.onServerHeldSlot(1);
 		b.onClientSlotSwitch(2);
 		b.onMainHandAction();
@@ -36,7 +36,7 @@ class SlotPrunerTest {
 		b.onClientSlotSwitch(1);
 		b.onMainHandAction();
 
-		SlotPruner.Plan plan = b.build();
+		SlotDwellPlan plan = b.build();
 		assertTrue(plan.shouldKeep(0, 2));
 		assertFalse(plan.shouldKeep(1, 1));
 		assertFalse(plan.shouldKeep(2, 2));
@@ -46,7 +46,7 @@ class SlotPrunerTest {
 
 	@Test
 	void preservesSlotOnTotemPopEvenWithoutInteraction() {
-		SlotPruner.Builder b = new SlotPruner.Builder();
+		SlotDwellPlan.Builder b = new SlotDwellPlan.Builder();
 		b.onServerHeldSlot(1);
 		b.onClientSlotSwitch(0);
 		b.onTotemPop();
@@ -54,7 +54,7 @@ class SlotPrunerTest {
 		b.onClientSlotSwitch(3);
 		b.onMainHandAction();
 
-		SlotPruner.Plan plan = b.build();
+		SlotDwellPlan plan = b.build();
 		assertTrue(plan.shouldKeep(0, 0));
 		assertFalse(plan.shouldKeep(1, 2));
 		assertTrue(plan.shouldKeep(2, 3));
@@ -62,7 +62,7 @@ class SlotPrunerTest {
 
 	@Test
 	void integratesWithPreprocessorToEliminateScaffoldStrobing() {
-		SlotPruner.Builder b = new SlotPruner.Builder();
+		SlotDwellPlan.Builder b = new SlotDwellPlan.Builder();
 		b.onServerHeldSlot(1);
 		b.onClientSlotSwitch(2);
 		b.onMainHandAction();
