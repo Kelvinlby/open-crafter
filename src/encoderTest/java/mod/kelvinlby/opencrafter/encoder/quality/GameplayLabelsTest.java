@@ -1,6 +1,7 @@
 package mod.kelvinlby.opencrafter.encoder.quality;
 
 import com.google.gson.Gson;
+import mod.kelvinlby.opencrafter.encoder.config.LabelConfig;
 import mod.kelvinlby.opencrafter.encoder.format.Phase;
 import mod.kelvinlby.opencrafter.encoder.format.Rec;
 import mod.kelvinlby.opencrafter.encoder.format.RecordingClip;
@@ -136,5 +137,35 @@ class GameplayLabelsTest {
 			assertEquals(Label.traveling, row.dominant());
 		}
 		assertThrows(IOException.class, () -> LabelMain.publish(file, out, reader));
+	}
+
+	@Test
+	void smallWindowRadiusDoesNotMisclassifyNonCombatAsCombat() {
+		Activity movingActivity = moving(12);
+		RecordingClip clip = new RecordingClip("p.mcrec", "c", movingActivity.loaded, movingActivity.loaded + 12 * SECOND);
+		GameplayEvents emptyEvents = new GameplayEvents();
+
+		for (int radius : List.of(0, 1)) {
+			LabelConfig cfg = new LabelConfig();
+			cfg.windowRadiusSeconds = radius;
+			Row row = GameplayLabels.classify(clip, movingActivity, emptyEvents, cfg);
+			assertEquals(Label.traveling, row.dominant(), "radius=" + radius);
+			assertTrue(row.spans().stream().noneMatch(s -> s.label() == Label.combat),
+				"Must not label non-combat clip as combat when radius=" + radius);
+			assertTrue(row.spans().stream().noneMatch(s -> s.label() == Label.building),
+				"Must not label non-building clip as building when radius=" + radius);
+		}
+
+		// Still clip with radius 0 and 1 must produce noSignal rather than fight/placement.
+		Activity still = moving(6);
+		still.samples.forEach(s -> { s.x = 0; s.path = 0; });
+		RecordingClip stillClip = new RecordingClip("p.mcrec", "c", still.loaded, still.loaded + 6 * SECOND);
+		for (int radius : List.of(0, 1)) {
+			LabelConfig cfg = new LabelConfig();
+			cfg.windowRadiusSeconds = radius;
+			Row row = GameplayLabels.classify(stillClip, still, emptyEvents, cfg);
+			assertEquals(0, row.supportedMicros(), "radius=" + radius);
+			assertEquals(Evidence.noSignal, row.spans().getFirst().evidence(), "radius=" + radius);
+		}
 	}
 }

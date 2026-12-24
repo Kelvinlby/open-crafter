@@ -6,7 +6,9 @@ import mod.kelvinlby.opencrafter.encoder.mixin.DeltaTrackerTimerAccessor;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.util.Util;
+import org.jspecify.annotations.Nullable;
 
+import java.util.function.BooleanSupplier;
 import java.util.function.LongConsumer;
 
 /**
@@ -18,11 +20,11 @@ final class FramePacer {
 	private static final long SEEK_RENDER_LEAD_MICROS = 250_000;
 	private static final long SEEK_RENDER_LEAD_FRAMES = 4;
 
-	private final Minecraft minecraft;
+	private final @Nullable Minecraft minecraft;
 	private final Job job;
 	private final EncodeConfig config;
 	private final VirtualClock clock;
-	private final ChunkSettler settler = new ChunkSettler();
+	private final BooleanSupplier allSectionsMeshed;
 	private final ReplayStats stats;
 
 	private long loadedMicros;
@@ -37,10 +39,19 @@ final class FramePacer {
 	private int settleRenders;
 
 	FramePacer(Minecraft minecraft, Job job, VirtualClock clock, ReplayStats stats) {
+		this(minecraft, job, clock, stats, new ChunkSettler());
+	}
+
+	private FramePacer(Minecraft minecraft, Job job, VirtualClock clock, ReplayStats stats, ChunkSettler settler) {
+		this(minecraft, job, clock, stats, () -> settler.allSectionsMeshed(minecraft));
+	}
+
+	FramePacer(@Nullable Minecraft minecraft, Job job, VirtualClock clock, ReplayStats stats, BooleanSupplier allSectionsMeshed) {
 		this.minecraft = minecraft;
 		this.job = job;
 		this.config = job.config();
 		this.clock = clock;
+		this.allSectionsMeshed = allSectionsMeshed;
 		this.stats = stats;
 	}
 
@@ -62,8 +73,8 @@ final class FramePacer {
 	 * One loop iteration while playing: either the next frame period (time advances, packets
 	 * arrive, ticks run) or, while chunk meshes are still building, the same instant again.
 	 */
-	void stepPlaying(boolean sectionsTouched, LongConsumer deliverAtMicros) {
-		if (frameDue && (settler.allSectionsMeshed(minecraft) || settleRenders >= config.chunkSettleFrames)) {
+	void stepPlaying(BooleanSupplier takeSectionsTouched, LongConsumer deliverAtMicros) {
+		if (frameDue && (allSectionsMeshed.getAsBoolean() || settleRenders >= config.chunkSettleFrames)) {
 			capturingThisLoop = selectedFrame();
 			frameDue = false;
 			settleRenders = 0;
@@ -80,7 +91,7 @@ final class FramePacer {
 			skipRenderThisLoop = isFarBeforeCapture();
 			return;
 		}
-		boolean meshesPending = sectionsTouched || !settler.allSectionsMeshed(minecraft);
+		boolean meshesPending = takeSectionsTouched.getAsBoolean() || !allSectionsMeshed.getAsBoolean();
 		if (config.chunkSettleFrames > 0 && meshesPending) {
 			frameDue = true;
 		} else {
@@ -139,7 +150,7 @@ final class FramePacer {
 
 	/** From now on every frame falls at the configured point within its tick (exactly, when fps is a multiple of 20). */
 	private void alignTickPhase() {
-		if (minecraft.getDeltaTracker() instanceof DeltaTracker.Timer timer) {
+		if (minecraft != null && minecraft.getDeltaTracker() instanceof DeltaTracker.Timer timer) {
 			DeltaTrackerTimerAccessor access = (DeltaTrackerTimerAccessor) timer;
 			access.openCrafterEncoder$setLastMs(Util.getMillis());
 			access.openCrafterEncoder$setDeltaTickResidual((float) Math.clamp(config.tickPhase, 0.0, 0.999));

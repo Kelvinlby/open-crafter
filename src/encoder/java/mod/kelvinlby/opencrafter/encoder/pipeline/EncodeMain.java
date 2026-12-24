@@ -1,13 +1,17 @@
 package mod.kelvinlby.opencrafter.encoder.pipeline;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import mod.kelvinlby.opencrafter.encoder.EncoderLog;
 import mod.kelvinlby.opencrafter.encoder.config.Job;
 import mod.kelvinlby.opencrafter.encoder.config.RenderDevice;
 import mod.kelvinlby.opencrafter.encoder.config.ViaConfig;
 import mod.kelvinlby.opencrafter.encoder.format.McrecHeader;
 import mod.kelvinlby.opencrafter.encoder.format.Recording;
+import mod.kelvinlby.opencrafter.encoder.format.RecordingClip;
 import mod.kelvinlby.opencrafter.encoder.format.RecordingReader;
 import mod.kelvinlby.opencrafter.encoder.translate.RecordingTranslator;
+import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -129,8 +133,7 @@ public final class EncodeMain {
 			if (clip == null) {
 				seconds = SizeEstimate.capturedSeconds(recording, header, options.config());
 			} else {
-				if (!header.json().has("connectionId") || !clip.connection().equals(header.json().get("connectionId").getAsString())
-					|| clip.startMicros() < header.segmentStartMicros()) {
+				if (!clipMatchesHeader(clip, header)) {
 					throw new IOException("Clip does not match the recording");
 				}
 				seconds = SizeEstimate.capturedSeconds((clip.endMicros() - clip.startMicros()) / 1e6, options.config());
@@ -180,6 +183,30 @@ public final class EncodeMain {
 			res.result().warnings().forEach(w -> EncoderLog.LOGGER.warn("  {}: {}", recording.baseName(), w));
 		}
 		return res.playable();
+	}
+
+	static boolean clipMatchesHeader(RecordingClip clip, McrecHeader header) {
+		if (clip.connection() == null || clip.startMicros() < header.segmentStartMicros()) {
+			return false;
+		}
+		String connectionId = nonBlankString(header.json(), "connectionId");
+		if (connectionId != null) {
+			return clip.connection().equals(connectionId);
+		}
+		String sessionId = nonBlankString(header.json(), "sessionId");
+		if (sessionId != null && clip.connection().equals(sessionId)) {
+			return true;
+		}
+		return clip.connection().startsWith("file:");
+	}
+
+	private static @Nullable String nonBlankString(JsonObject json, String key) {
+		JsonElement el = json.get(key);
+		if (el == null || el.isJsonNull()) {
+			return null;
+		}
+		String value = el.getAsString();
+		return value.isBlank() ? null : value;
 	}
 
 	private static synchronized String uniqueName(Set<String> taken, String base) {

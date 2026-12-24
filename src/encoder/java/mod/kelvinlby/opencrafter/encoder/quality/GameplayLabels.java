@@ -90,7 +90,7 @@ final class GameplayLabels {
 		int radius = config.windowRadiusSeconds;
 		int start = Math.max(0, i - radius), end = Math.min(i + radius + 1, bins.length);
 		int fights = 0, placements = 0, digging = 0, moving = 0;
-		int nearestFight = radius + 1, nearestPlacement = radius + 1;
+		int nearestFight = Integer.MAX_VALUE, nearestPlacement = Integer.MAX_VALUE;
 		double path = 0;
 		for (int j = start; j < end; j++) {
 			Bin bin = bins[j];

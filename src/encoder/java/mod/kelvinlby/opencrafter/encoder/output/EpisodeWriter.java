@@ -70,6 +70,11 @@ public final class EpisodeWriter implements FrameSink {
 	}
 
 	@Override
+	public void release(Map<String, ByteBuffer> streams) {
+		pool.giveBackAll(streams);
+	}
+
+	@Override
 	public void submit(CapturedFrame frame) {
 		submit(new Frame(frame.index(), frame.streams(), frame.meta()));
 	}

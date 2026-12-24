@@ -46,10 +46,10 @@ public final class EncoderFrames implements FramePublisher {
 	}
 
 	@Override
-	public FrameSlot acquire(List<StreamSpec> streams) {
+	public @Nullable FrameSlot acquire(List<StreamSpec> streams) {
 		FrameSink active = sink;
-		if (active == null) {
-			throw new IllegalStateException("No frame sink attached");
+		if (active == null || active.cancelled()) {
+			return null;
 		}
 		return new Slot(active, List.copyOf(streams));
 	}
@@ -89,6 +89,7 @@ public final class EncoderFrames implements FramePublisher {
 
 		@Override
 		public void abort() {
+			sink.release(streams);
 			streams.clear();
 		}
 	}

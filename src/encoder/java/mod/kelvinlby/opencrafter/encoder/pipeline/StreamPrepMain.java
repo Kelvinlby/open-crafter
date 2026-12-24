@@ -3,9 +3,11 @@ package mod.kelvinlby.opencrafter.encoder.pipeline;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import mod.kelvinlby.opencrafter.encoder.config.RenderDevice;
 import mod.kelvinlby.opencrafter.encoder.config.ViaConfig;
+import mod.kelvinlby.opencrafter.encoder.format.AtomicFiles;
 import mod.kelvinlby.opencrafter.encoder.format.EncoderVersion;
 import mod.kelvinlby.opencrafter.encoder.format.McrecHeader;
 import mod.kelvinlby.opencrafter.encoder.format.Recording;
@@ -17,7 +19,6 @@ import mod.kelvinlby.opencrafter.encoder.translate.RecordingTranslator;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -67,12 +68,17 @@ public final class StreamPrepMain {
 		String json = GSON.toJson(result);
 		if (jsonOut != null && !jsonOut.isBlank()) {
 			Path target = Path.of(jsonOut).toAbsolutePath().normalize();
-			if (target.getParent() != null) {
-				Files.createDirectories(target.getParent());
+			Path parent = target.getParent();
+			if (parent != null) {
+				Files.createDirectories(parent);
 			}
-			Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
-			Files.writeString(tmp, json + "\n");
-			Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			Path tmp = Files.createTempFile(parent != null ? parent : Path.of("."), target.getFileName() + ".", ".tmp");
+			try {
+				Files.writeString(tmp, json + "\n");
+				AtomicFiles.moveReplacing(tmp, target);
+			} finally {
+				Files.deleteIfExists(tmp);
+			}
 		} else {
 			System.out.println(json);
 		}
@@ -202,8 +208,9 @@ public final class StreamPrepMain {
 			row.addProperty("minecraftVersion", header.minecraftVersion());
 			row.addProperty("playerName", header.playerName());
 			row.addProperty("needsTranslation", ProtocolNormalizer.needsTranslation(header, nativeProtocol));
-			if (header.json().has("connectionId")) {
-				row.addProperty("connectionId", header.json().get("connectionId").getAsString());
+			JsonElement connEl = header.json().get("connectionId");
+			if (connEl != null && !connEl.isJsonNull()) {
+				row.addProperty("connectionId", connEl.getAsString());
 			}
 			if (clip != null) {
 				row.addProperty("durationSeconds", (clip.endMicros() - clip.startMicros()) / 1e6);

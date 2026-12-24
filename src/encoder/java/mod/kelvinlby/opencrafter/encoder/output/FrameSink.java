@@ -20,6 +20,10 @@ public interface FrameSink extends AutoCloseable {
 	/** Borrows a direct little-endian buffer for one frame of a stream. */
 	ByteBuffer borrow(String stream, int bytes);
 
+	/** Returns unused buffers (for example when a frame slot is aborted before commit). */
+	default void release(Map<String, ByteBuffer> streams) {
+	}
+
 	/** Queues a frame for writing or streaming; may block for backpressure. */
 	void submit(CapturedFrame frame);
 

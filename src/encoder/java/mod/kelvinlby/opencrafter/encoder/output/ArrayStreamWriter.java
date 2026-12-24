@@ -2,6 +2,7 @@ package mod.kelvinlby.opencrafter.encoder.output;
 
 import com.github.luben.zstd.Zstd;
 import com.google.gson.JsonObject;
+import mod.kelvinlby.opencrafter.encoder.format.AtomicFiles;
 
 import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
@@ -104,7 +105,7 @@ public final class ArrayStreamWriter implements AutoCloseable {
 		out.writeLong(indexOffset);
 		out.write(INDEX_MAGIC);
 		out.close();
-		Files.move(temp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+		AtomicFiles.moveReplacing(temp, target);
 	}
 
 	private static JsonObject header(String name, int width, int height, ArrayCodec codec) {

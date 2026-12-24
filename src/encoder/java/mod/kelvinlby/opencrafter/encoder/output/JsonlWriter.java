@@ -3,6 +3,7 @@ package mod.kelvinlby.opencrafter.encoder.output;
 import com.github.luben.zstd.ZstdOutputStream;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import mod.kelvinlby.opencrafter.encoder.format.AtomicFiles;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -10,7 +11,6 @@ import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.Map;
 
 /** One JSON object per line, zstd-compressed ({@code .jsonl.zst}); readable with {@code zstdcat}. */
@@ -42,6 +42,6 @@ public final class JsonlWriter implements AutoCloseable {
 	@Override
 	public void close() throws IOException {
 		out.close();
-		Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		AtomicFiles.moveReplacing(temp, target);
 	}
 }

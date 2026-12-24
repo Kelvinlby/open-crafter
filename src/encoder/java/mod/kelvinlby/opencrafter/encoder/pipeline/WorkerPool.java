@@ -121,7 +121,7 @@ final class WorkerPool {
 		Job job = lease.job();
 		scheduler.finished(lease, OutputDisk.sizeOf(job.outputPath()), true);
 		report.done(job, seconds);
-		deleteTranslatedCopy(job);
+		deleteTranslatedCopy(job, workDir);
 	}
 
 	/** A job that will not be retried in this run: its unfinished episode goes, then it is reported. */
@@ -136,10 +136,14 @@ final class WorkerPool {
 		reportIt.run();
 	}
 
-	/** The translated recording is only a cache for this job; it is made again if ever needed. */
-	private void deleteTranslatedCopy(Job job) {
-		Path recording = job.recordingPath().toAbsolutePath();
-		if (recording.startsWith(workDir.resolve("native").toAbsolutePath())) {
+	/** The translated recording is only an ephemeral cache for this job unless a shared {@code via.cacheDir} is configured. */
+	static void deleteTranslatedCopy(Job job, Path workDir) {
+		String cacheDir = job.config().via.cacheDir;
+		if (cacheDir != null && !cacheDir.isBlank()) {
+			return;
+		}
+		Path recording = job.recordingPath().toAbsolutePath().normalize();
+		if (recording.startsWith(workDir.resolve("native").toAbsolutePath().normalize())) {
 			try {
 				Files.deleteIfExists(recording);
 			} catch (IOException e) {

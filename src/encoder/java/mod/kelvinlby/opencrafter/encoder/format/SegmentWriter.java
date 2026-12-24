@@ -7,7 +7,6 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.zip.CRC32;
 
 /**
@@ -93,6 +92,6 @@ public final class SegmentWriter implements Closeable {
 		out.writeInt(0);
 		out.write(McrecFormat.TRAILER_TEXT);
 		out.close();
-		Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		AtomicFiles.moveReplacing(temp, target);
 	}
 }

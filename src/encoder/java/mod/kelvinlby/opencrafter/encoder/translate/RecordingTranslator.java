@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Shared cached Via translation for recordings across encoding, streaming prep, quality filtering,
@@ -21,6 +22,8 @@ import java.util.HexFormat;
  * backing segment of the source recording.
  */
 public final class RecordingTranslator {
+	private static final ConcurrentHashMap<Path, Object> TARGET_LOCKS = new ConcurrentHashMap<>();
+
 	public record Translated(Path playable, boolean translated, boolean cached, ProtocolNormalizer.@Nullable Result result) {
 	}
 
@@ -54,17 +57,30 @@ public final class RecordingTranslator {
 			throw new TranslationException("Via translation is disabled; recording uses protocol "
 				+ header.protocolVersion() + " (" + header.minecraftVersion() + ") instead of " + nativeProtocol, null);
 		}
-		Path target = targetFile.toAbsolutePath();
-		if (Files.isRegularFile(target) && Files.getLastModifiedTime(target).compareTo(recording.latestModifiedTime()) > 0) {
-			return new Translated(target, true, true, null);
+		Path target = canonicalTarget(targetFile);
+		Object lock = TARGET_LOCKS.computeIfAbsent(target, ignored -> new Object());
+		synchronized (lock) {
+			if (Files.isRegularFile(target) && Files.getLastModifiedTime(target).compareTo(recording.latestModifiedTime()) >= 0) {
+				return new Translated(target, true, true, null);
+			}
+			Path parent = target.getParent();
+			if (parent != null) {
+				Files.createDirectories(parent);
+			}
+			ViaRuntime.ensureStarted(viaWorkDir);
+			ProtocolNormalizer.Result result = ProtocolNormalizer.normalize(recording, target, nativeProtocol, nativeVersionName, via);
+			return new Translated(target, true, false, result);
 		}
-		Path parent = target.getParent();
-		if (parent != null) {
-			Files.createDirectories(parent);
+	}
+
+	private static Path canonicalTarget(Path targetFile) throws IOException {
+		Path normalized = targetFile.toAbsolutePath().normalize();
+		Path parent = normalized.getParent();
+		Path fileName = normalized.getFileName();
+		if (parent != null && fileName != null && Files.exists(parent)) {
+			return parent.toRealPath().resolve(fileName);
 		}
-		ViaRuntime.ensureStarted(viaWorkDir);
-		ProtocolNormalizer.Result result = ProtocolNormalizer.normalize(recording, target, nativeProtocol, nativeVersionName, via);
-		return new Translated(target, true, false, result);
+		return normalized;
 	}
 
 	/** Resolves the cache root directory, preferring {@link ViaConfig#cacheDir} when configured. */

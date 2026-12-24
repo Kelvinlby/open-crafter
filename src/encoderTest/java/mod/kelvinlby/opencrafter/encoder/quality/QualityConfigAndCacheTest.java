@@ -170,6 +170,58 @@ class QualityConfigAndCacheTest {
 		assertTrue(audit.contains("unsupported_protocol"), audit);
 	}
 
+	@Test
+	void singleFileInputWorksForQualityMain(@TempDir Path dir) throws Exception {
+		Path single = dir.resolve("walk.mcrec");
+		writeRecording(single, true, 777, "conn-single", 0, 120 * SECOND, 0.5);
+
+		Path out = dir.resolve("out-single");
+		Path cache = dir.resolve("cache-single");
+		QualityMain.run(single, out, cache, 1, new QualityConfig());
+
+		assertTrue(Files.isRegularFile(cache.resolve("walk.mcrec.json.gz")), "Cache must be keyed by filename, not empty path");
+		assertFalse(Files.exists(cache.resolve(".json.gz")));
+		assertEquals(1, Files.readAllLines(out.resolve("clips.jsonl")).size());
+		Path wholeLink = out.resolve("whole/walk.mcrec");
+		assertTrue(Files.isSymbolicLink(wholeLink), "whole/walk.mcrec symlink must be placed inside whole/");
+		assertEquals(single.toRealPath(), wholeLink.toRealPath());
+
+		JsonObject audit = JsonParser.parseString(Files.readString(out.resolve("audit.jsonl")).trim()).getAsJsonObject();
+		assertEquals("walk.mcrec", audit.get("file").getAsString());
+	}
+
+	@Test
+	void nonStrictNestedDirectoryRoundTripsFromQualityMainToLabelMain(@TempDir Path dir) throws Exception {
+		Path root = dir.resolve("packets");
+		Path nested = root.resolve("playerA/sub/walk.mcrec");
+		writeRecording(nested, false, 777, null, 0, 60 * SECOND, 1.0);
+
+		QualityConfig relaxed = new QualityConfig();
+		relaxed.strictMetadata = false;
+		relaxed.minSessionSeconds = 30;
+		Path qualityOut = dir.resolve("quality-out");
+		QualityMain.run(root, qualityOut, dir.resolve("quality-cache"), 1, relaxed);
+
+		List<String> clipLines = Files.readAllLines(qualityOut.resolve("clips.jsonl"));
+		assertEquals(1, clipLines.size());
+		JsonObject clipJson = JsonParser.parseString(clipLines.getFirst()).getAsJsonObject();
+		assertEquals("file:playerA/sub/walk.mcrec", clipJson.get("connection").getAsString().replace('\\', '/'));
+
+		Path labelsOut = dir.resolve("labels-out");
+		LabelMain.main(new String[]{
+			"--input", qualityOut.resolve("clips.jsonl").toString(),
+			"--output", labelsOut.toString()
+		});
+		assertTrue(Files.isRegularFile(labelsOut.resolve("labels.jsonl.gz")));
+		assertTrue(Files.isRegularFile(labelsOut.resolve("summary.json")));
+
+		// Verify mismatched synthetic basenames and null connections are still rejected.
+		assertFalse(LabelMain.connectionMatches(null, "file:walk.mcrec"));
+		assertFalse(LabelMain.connectionMatches("file:playerA/other.mcrec", "file:walk.mcrec"));
+		assertFalse(LabelMain.connectionMatches("file:playerA/notwalk.mcrec", "file:walk.mcrec"));
+		assertFalse(LabelMain.connectionMatches("file:playerA/walk.mcrec", "conn-explicit"));
+	}
+
 	private static void writeRecording(Path file, boolean fullMetadata, int protocol, String connection,
 									   long start, long end, double stepPerSec) throws IOException {
 		JsonObject json = new JsonObject();
@@ -185,7 +237,7 @@ class QualityConfigAndCacheTest {
 			json.addProperty("playerName", "Alex");
 		}
 		try (var writer = new SegmentWriter(file, new McrecHeader(json))) {
-			writer.write(Rec.packet(false, Phase.PLAY, 0, new byte[]{50}));
+			writer.write(Rec.packet(false, Phase.PLAY, 0, new byte[]{50, 0, 0, 0, 1}));
 			writer.write(Rec.packet(false, Phase.PLAY, start, new byte[]{46}));
 			writer.write(Rec.packet(true, Phase.PLAY, start, new byte[]{44}));
 			for (long time = start; time < end; time += 50_000) {

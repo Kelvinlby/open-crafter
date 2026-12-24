@@ -50,9 +50,10 @@ final class WorkerProfile {
 		deleteRecursively(temp);
 		Files.createDirectories(temp);
 		if (profile != null) {
+			Path profileRoot = profile.toRealPath();
 			try (Stream<Path> entries = Files.list(profile)) {
 				for (Path entry : entries.toList()) {
-					place(entry, temp.resolve(entry.getFileName().toString()));
+					place(profileRoot, entry, temp.resolve(entry.getFileName().toString()));
 				}
 			}
 		}
@@ -78,10 +79,13 @@ final class WorkerProfile {
 			}
 			lines.add("preferredGraphicsBackend:\"" + backend + "\"");
 		}
+		if (Files.isSymbolicLink(options)) {
+			Files.delete(options);
+		}
 		Files.write(options, lines);
 	}
 
-	private static void place(Path entry, Path target) throws IOException {
+	private static void place(Path profileRoot, Path entry, Path target) throws IOException {
 		String name = entry.getFileName().toString();
 		if (SKIPPED.contains(name)) {
 			return;
@@ -93,17 +97,13 @@ final class WorkerProfile {
 		if (LINKED.contains(name)) {
 			Files.createSymbolicLink(target, entry.toAbsolutePath());
 		} else {
-			copyRecursively(entry, target);
+			copyRecursively(profileRoot, entry, target);
 		}
 	}
 
-	private static void copyRecursively(Path source, Path target) throws IOException {
+	private static void copyRecursively(Path profileRoot, Path source, Path target) throws IOException {
 		if (Files.isSymbolicLink(source)) {
-			if (!Files.exists(source)) {
-				EncoderLog.LOGGER.warn("Skipping dangling symlink in profile: {}", source);
-				return;
-			}
-			Files.copy(source, target, LinkOption.NOFOLLOW_LINKS);
+			copySymlink(profileRoot, source, target);
 			return;
 		}
 		if (!Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)) {
@@ -121,17 +121,29 @@ final class WorkerProfile {
 			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
 				Path dst = target.resolve(source.relativize(file).toString());
 				if (attrs.isSymbolicLink()) {
-					if (!Files.exists(file)) {
-						EncoderLog.LOGGER.warn("Skipping dangling symlink in profile: {}", file);
-						return FileVisitResult.CONTINUE;
-					}
-					Files.copy(file, dst, LinkOption.NOFOLLOW_LINKS);
+					copySymlink(profileRoot, file, dst);
 					return FileVisitResult.CONTINUE;
 				}
 				Files.copy(file, dst, StandardCopyOption.COPY_ATTRIBUTES);
 				return FileVisitResult.CONTINUE;
 			}
 		});
+	}
+
+	private static void copySymlink(Path profileRoot, Path src, Path dst) throws IOException {
+		if (!Files.exists(src)) {
+			EncoderLog.LOGGER.warn("Skipping dangling symlink in profile: {}", src);
+			return;
+		}
+		Path linkTarget = Files.readSymbolicLink(src);
+		if (!linkTarget.isAbsolute()) {
+			Path resolved = src.toRealPath();
+			if (!resolved.startsWith(profileRoot)) {
+				Files.createSymbolicLink(dst, resolved);
+				return;
+			}
+		}
+		Files.copy(src, dst, LinkOption.NOFOLLOW_LINKS);
 	}
 
 	static void deleteRecursively(Path path) throws IOException {

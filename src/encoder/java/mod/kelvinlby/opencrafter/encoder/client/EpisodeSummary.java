@@ -3,6 +3,7 @@ package mod.kelvinlby.opencrafter.encoder.client;
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.systems.RenderSystem;
 import mod.kelvinlby.opencrafter.encoder.config.Job;
+import mod.kelvinlby.opencrafter.encoder.format.AtomicFiles;
 import mod.kelvinlby.opencrafter.encoder.format.McrecHeader;
 import mod.kelvinlby.opencrafter.encoder.output.EpisodeMetadataJson;
 import mod.kelvinlby.opencrafter.encoder.output.EpisodeWriter;
@@ -11,7 +12,6 @@ import net.minecraft.SharedConstants;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Map;
 
@@ -32,7 +32,11 @@ final class EpisodeSummary {
 			stats.toMap(), preprocessStats, s2cDecodeErrors, c2sDecodeErrors, gaps, warnings, episode.storedBytes());
 		Path target = job.outputPath().resolve(FILE);
 		Path temp = target.resolveSibling(FILE + ".tmp");
-		Files.writeString(temp, EpisodeMetadataJson.toPrettyJson(summary));
-		Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		try {
+			Files.writeString(temp, EpisodeMetadataJson.toPrettyJson(summary));
+			AtomicFiles.moveReplacing(temp, target);
+		} finally {
+			Files.deleteIfExists(temp);
+		}
 	}
 }

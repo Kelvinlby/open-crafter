@@ -86,15 +86,17 @@ public final class QualityMain {
 
 	public static void run(Path input, Path output, Path cache, int workers, QualityConfig config) throws Exception {
 		config.validated();
-		Path root = input.toRealPath();
+		Path realInput = input.toRealPath();
+		boolean singleRecording = !Files.isDirectory(realInput) || Recording.looksLikeRecording(realInput);
+		Path root = singleRecording && realInput.getParent() != null ? realInput.getParent() : realInput;
 		Path out = output.toAbsolutePath().normalize();
 		Path cacheDir = cache.toAbsolutePath().normalize();
-		if (out.startsWith(root) || cacheDir.startsWith(root) || Files.exists(out)) {
+		if (out.startsWith(realInput) || cacheDir.startsWith(realInput) || Files.exists(out)) {
 			throw new IOException("Use a new output folder and keep output and cache outside the recordings");
 		}
-		List<Path> files = PacketScan.files(root);
+		List<Path> files = PacketScan.files(realInput);
 		if (files.isEmpty()) {
-			throw new IOException("No finalized recordings in " + root);
+			throw new IOException("No finalized recordings in " + realInput);
 		}
 		List<Decision> rows = PacketScan.scanAll(root, cacheDir, files, Math.max(1, workers), config, r -> Decision.from(r, config));
 		publish(root, out, rows, config);

@@ -29,10 +29,19 @@ final class EncoderCapture {
 	}
 
 	static boolean allCapturedFramesPublished() {
-		Map<?, ?> status = (Map<?, ?>) call("vision.status", Map.of());
-		long captured = ((Number) status.get("frames_captured")).longValue();
-		long published = ((Number) status.get("frames_published")).longValue();
-		return published >= captured;
+		return allCapturedFramesPublished((Map<?, ?>) call("vision.status", Map.of()));
+	}
+
+	static boolean allCapturedFramesPublished(Map<?, ?> status) {
+		long captured = number(status, "frames_captured");
+		long published = number(status, "frames_published");
+		long droppedNoSlot = number(status, "frames_dropped_no_slot");
+		return published + droppedNoSlot >= captured;
+	}
+
+	private static long number(Map<?, ?> map, String key) {
+		Object value = map.get(key);
+		return value instanceof Number n ? n.longValue() : 0L;
 	}
 
 	private static Object call(String op, Map<String, Object> args) {

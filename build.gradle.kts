@@ -111,7 +111,7 @@ val encoderWorkerLaunch = tasks.register("encoderWorkerLaunch") {
 			"version" to project.version.toString(),
 			"minecraftVersion" to providers.gradleProperty("minecraft_version").get(),
 			"protocolVersion" to 777,
-			"dataVersion" to 4671,
+			"dataVersion" to 5023,
 			"java" to run.javaLauncher.get().executablePath.asFile.absolutePath,
 			// Loom's @argFile only carries the classpath and is written when the run task executes,
 			// which never happens here: drop it, the worker gets the classpath with -cp instead.

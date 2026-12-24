@@ -5,6 +5,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import mod.kelvinlby.opencrafter.encoder.config.QualityConfig;
 import mod.kelvinlby.opencrafter.encoder.config.ViaConfig;
+import mod.kelvinlby.opencrafter.encoder.format.AtomicFiles;
 import mod.kelvinlby.opencrafter.encoder.format.EncoderVersion;
 import mod.kelvinlby.opencrafter.encoder.format.McrecHeader;
 import mod.kelvinlby.opencrafter.encoder.format.Rec;
@@ -23,7 +24,6 @@ import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
@@ -66,7 +66,7 @@ final class PacketScan {
 				throw new IOException("unfinished_segment");
 			}
 		}
-		String relPath = root != null ? root.relativize(file).toString() : file.getFileName().toString();
+		String relPath = relativePath(root, file);
 		long storedBytes = original.storedBytes();
 		int nativeProtocol = EncoderVersion.protocolVersion();
 
@@ -237,8 +237,16 @@ final class PacketScan {
 		return value.isBlank() ? null : value;
 	}
 
-	private static Path cacheFile(Path root, Path cache, Path file) {
-		return cache.resolve(root.relativize(file) + ".json.gz");
+	private static String relativePath(@Nullable Path root, Path file) {
+		if (root == null || file.equals(root)) {
+			return file.getFileName().toString();
+		}
+		String rel = root.relativize(file).toString();
+		return rel.isEmpty() ? file.getFileName().toString() : rel;
+	}
+
+	private static Path cacheFile(@Nullable Path root, Path cache, Path file) {
+		return cache.resolve(relativePath(root, file) + ".json.gz");
 	}
 
 	private static Result load(Path path) throws IOException {
@@ -262,10 +270,11 @@ final class PacketScan {
 
 	private static Result scan(Path root, Path file, Path cache, QualityConfig config) throws IOException {
 		Path target = cacheFile(root, cache, file);
+		String relPath = relativePath(root, file);
 		if (Files.exists(target)) {
 			Result saved = load(target);
 			Recording source = Recording.open(file);
-			if (saved.id != null && saved.file.equals(root.relativize(file).toString())
+			if (saved.id != null && saved.file.equals(relPath)
 				&& unchanged(source, saved.bytes, target)) {
 				return saved;
 			}
@@ -280,7 +289,7 @@ final class PacketScan {
 			} catch (IOException ignored) {
 				bytes = Files.isRegularFile(file) ? Files.size(file) : 0L;
 			}
-			result = new Result(root.relativize(file).toString(), bytes, null, null, null, 0, 0,
+			result = new Result(relPath, bytes, null, null, null, 0, 0,
 				"invalid: " + e, null);
 		}
 		if (result.id == null) {
@@ -288,17 +297,21 @@ final class PacketScan {
 		}
 		Files.createDirectories(target.getParent());
 		Path tmp = Files.createTempFile(target.getParent(), "scan", ".tmp");
-		try (var out = new OutputStreamWriter(new GZIPOutputStream(Files.newOutputStream(tmp)))) {
-			JSON.toJson(result, out);
+		try {
+			try (var out = new OutputStreamWriter(new GZIPOutputStream(Files.newOutputStream(tmp)))) {
+				JSON.toJson(result, out);
+			}
+			AtomicFiles.moveReplacing(tmp, target);
+		} finally {
+			Files.deleteIfExists(tmp);
 		}
-		Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE);
 		return result;
 	}
 
 	/** Finds every finalized recording (.mcrec, .tar, or session directory) under {@code root}. */
 	static List<Path> files(Path root) throws IOException {
 		List<Path> found = new ArrayList<>();
-		if (!Files.isDirectory(root)) {
+		if (!Files.isDirectory(root) || Recording.looksLikeRecording(root)) {
 			if (Recording.looksLikeRecording(root) && !root.getFileName().toString().endsWith(".part")) {
 				found.add(root);
 			}

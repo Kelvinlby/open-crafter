@@ -11,6 +11,7 @@ import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.ByteChannel;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
@@ -19,10 +20,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class StreamProtocolTest {
@@ -155,6 +161,68 @@ class StreamProtocolTest {
 		byte[] occBytes = new byte[buf.getInt()];
 		buf.get(occBytes);
 		assertArrayEquals(new byte[]{0, 1, 0, 1, 1, 0}, occBytes);
+	}
+
+	@Test
+	void writerFailurePropagatesOnCloseWithoutMarkingCancelledAndReturnsPooledBuffers() throws Exception {
+		CountDownLatch writeStarted = new CountDownLatch(1);
+		CountDownLatch allowFail = new CountDownLatch(1);
+		ByteChannel failing = new ByteChannel() {
+			private final AtomicBoolean open = new AtomicBoolean(true);
+
+			@Override
+			public int read(ByteBuffer dst) {
+				return -1;
+			}
+
+			@Override
+			public int write(ByteBuffer src) throws IOException {
+				writeStarted.countDown();
+				try {
+					allowFail.await(5, TimeUnit.SECONDS);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+				}
+				throw new IOException("simulated broken pipe");
+			}
+
+			@Override
+			public boolean isOpen() {
+				return open.get();
+			}
+
+			@Override
+			public void close() {
+				open.set(false);
+			}
+		};
+
+		StreamSpec spec = new StreamSpec("depth", DType.FLOAT32, 1, 2, 2);
+		int bytes = Math.toIntExact(spec.byteSize());
+		StreamFrameSink sink = new StreamFrameSink(failing, false);
+
+		ByteBuffer buf0 = sink.borrow("depth", bytes);
+		sink.submit(new FrameSink.CapturedFrame(0, 0, List.of(spec), Map.of("depth", buf0), Map.of()));
+		assertTrue(writeStarted.await(5, TimeUnit.SECONDS), "Writer should start writing frame 0");
+
+		// Enqueue a second frame while frame 0 is blocked in write(), then let write() throw.
+		ByteBuffer buf1 = sink.borrow("depth", bytes);
+		sink.submit(new FrameSink.CapturedFrame(1, 50_000, List.of(spec), Map.of("depth", buf1), Map.of()));
+		allowFail.countDown();
+
+		IOException thrown = assertThrows(IOException.class, sink::close);
+		assertTrue(thrown.getMessage().contains("simulated broken pipe"), thrown.getMessage());
+		assertFalse(sink.cancelled(), "Writer failure must not be misclassified as explicit cancellation");
+
+		// Both buffers (in-flight frame 0 and queued frame 1) must have been returned to the pool.
+		ByteBuffer reborrowedA = sink.borrow("depth", bytes);
+		ByteBuffer reborrowedB = sink.borrow("depth", bytes);
+		assertTrue((reborrowedA == buf0 && reborrowedB == buf1) || (reborrowedA == buf1 && reborrowedB == buf0),
+			"Expected both in-flight and queued buffers to be returned to DirectBufferPool on writer failure");
+
+		// Direct release() also returns unused buffers back to the pool.
+		sink.release(Map.of("depth", reborrowedA));
+		assertSame(reborrowedA, sink.borrow("depth", bytes));
 	}
 
 	private static String readShortString(ByteBuffer buf) {

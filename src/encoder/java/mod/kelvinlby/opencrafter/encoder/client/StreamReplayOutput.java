@@ -49,7 +49,6 @@ final class StreamReplayOutput implements ReplayOutput {
 				sink.close();
 				written = sink.written();
 			}
-			closeFeed.run();
 			if (!cancelled) {
 				if (written == 0) {
 					throw new IOException("No frames in the requested capture interval");
@@ -63,6 +62,7 @@ final class StreamReplayOutput implements ReplayOutput {
 		} catch (IOException e) {
 			daemon.sendJobError(job.name(), e, false);
 		} finally {
+			closeFeed.run();
 			leaveStreamingWorld(minecraft, clock, clearCurrent);
 		}
 	}

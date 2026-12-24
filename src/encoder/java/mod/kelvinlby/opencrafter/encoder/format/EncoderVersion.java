@@ -12,7 +12,7 @@ import java.lang.reflect.Method;
 public final class EncoderVersion {
 	public static final int PROTOCOL_VERSION = 777;
 	public static final String MINECRAFT_VERSION = "26.3";
-	public static final int DATA_VERSION = 4671;
+	public static final int DATA_VERSION = 5023;
 
 	private static volatile Detected cached;
 

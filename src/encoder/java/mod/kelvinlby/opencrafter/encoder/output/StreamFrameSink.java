@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Streams captured replay frames directly over a local {@link ByteChannel} without disk I/O or
@@ -44,29 +45,50 @@ public final class StreamFrameSink implements FrameSink {
 	}
 
 	@Override
+	public void release(Map<String, ByteBuffer> streams) {
+		pool.giveBackAll(streams);
+	}
+
+	@Override
 	public void submit(CapturedFrame frame) {
 		if (cancelled) {
 			returnBuffers(frame);
 			return;
 		}
-		rethrowFailure();
+		if (failure != null) {
+			returnBuffers(frame);
+			rethrowFailure();
+		}
 		try {
-			queue.put(frame);
+			while (!queue.offer(frame, 10, TimeUnit.MILLISECONDS)) {
+				if (cancelled) {
+					returnBuffers(frame);
+					return;
+				}
+				if (failure != null) {
+					returnBuffers(frame);
+					rethrowFailure();
+				}
+			}
 		} catch (InterruptedException e) {
+			returnBuffers(frame);
 			Thread.currentThread().interrupt();
 			throw new IllegalStateException("Interrupted while queueing streamed frame", e);
+		}
+		if (cancelled || failure != null) {
+			if (queue.remove(frame)) {
+				returnBuffers(frame);
+			}
+			if (!cancelled) {
+				rethrowFailure();
+			}
 		}
 	}
 
 	/** Aborts the current episode early: drops buffered frames so the writer stops promptly. */
 	public void cancel() {
 		cancelled = true;
-		CapturedFrame dropped;
-		while ((dropped = queue.poll()) != null) {
-			if (dropped != END) {
-				returnBuffers(dropped);
-			}
-		}
+		drainQueue();
 	}
 
 	@Override
@@ -86,15 +108,9 @@ public final class StreamFrameSink implements FrameSink {
 		}
 		closed = true;
 		try {
-			while (!queue.offer(END)) {
-				if (cancelled) {
-					CapturedFrame dropped = queue.poll();
-					if (dropped != null && dropped != END) {
-						returnBuffers(dropped);
-					}
-				} else {
-					queue.put(END);
-					break;
+			while (thread.isAlive() && !queue.offer(END, 10, TimeUnit.MILLISECONDS)) {
+				if (cancelled || failure != null) {
+					drainQueue();
 				}
 			}
 			thread.join();
@@ -102,6 +118,7 @@ public final class StreamFrameSink implements FrameSink {
 			Thread.currentThread().interrupt();
 			throw new IOException("Interrupted while finishing frame stream", e);
 		}
+		drainQueue();
 		if (!cancelled) {
 			Throwable err = failure;
 			if (err instanceof IOException io) {
@@ -114,6 +131,7 @@ public final class StreamFrameSink implements FrameSink {
 	}
 
 	private void run() {
+		CapturedFrame current = null;
 		try {
 			while (true) {
 				CapturedFrame next = queue.take();
@@ -124,14 +142,27 @@ public final class StreamFrameSink implements FrameSink {
 					returnBuffers(next);
 					continue;
 				}
+				current = next;
 				StreamProtocol.writeFrame(channel, next, rgbAlpha, scratch, rgbScratch);
 				written++;
+				current = null;
 				returnBuffers(next);
 			}
 		} catch (Throwable t) {
 			failure = t;
-			cancelled = true;
-			queue.clear();
+			if (current != null) {
+				returnBuffers(current);
+			}
+			drainQueue();
+		}
+	}
+
+	private void drainQueue() {
+		CapturedFrame dropped;
+		while ((dropped = queue.poll()) != null) {
+			if (dropped != END) {
+				returnBuffers(dropped);
+			}
 		}
 	}
 

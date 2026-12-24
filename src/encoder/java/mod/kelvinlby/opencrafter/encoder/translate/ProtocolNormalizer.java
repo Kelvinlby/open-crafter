@@ -2,6 +2,7 @@ package mod.kelvinlby.opencrafter.encoder.translate;
 
 import com.google.gson.JsonObject;
 import mod.kelvinlby.opencrafter.encoder.config.ViaConfig;
+import mod.kelvinlby.opencrafter.encoder.format.AtomicFiles;
 import mod.kelvinlby.opencrafter.encoder.format.McrecFormat;
 import mod.kelvinlby.opencrafter.encoder.format.McrecHeader;
 import mod.kelvinlby.opencrafter.encoder.format.Phase;
@@ -13,7 +14,6 @@ import mod.kelvinlby.opencrafter.encoder.format.SegmentWriter;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -46,14 +46,20 @@ public final class ProtocolNormalizer {
 
 	public static Result normalize(Recording recording, Path target, int nativeProtocol, String nativeVersionName, ViaConfig via) throws IOException {
 		via.validated();
+		Path absTarget = target.toAbsolutePath().normalize();
+		Path parent = absTarget.getParent();
+		if (parent != null) {
+			Files.createDirectories(parent);
+		}
 		// SegmentWriter closes even on exceptions. Publish to the cache only after validation.
-		Path staged = target.resolveSibling(target.getFileName() + ".pending");
+		Path staged = Files.createTempFile(parent != null ? parent : Path.of("."), absTarget.getFileName() + ".", ".pending");
 		try {
 			Result result = translateRecording(recording, staged, nativeProtocol, nativeVersionName, via);
-			Files.move(staged, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			AtomicFiles.moveReplacing(staged, absTarget);
 			return result;
 		} finally {
 			Files.deleteIfExists(staged);
+			Files.deleteIfExists(staged.resolveSibling(staged.getFileName() + ".tmp"));
 		}
 	}
 

@@ -63,28 +63,44 @@ public final class ReplaySession {
 		PreprocessPlan preprocessPlan = PreprocessPlan.analyze(recording, config.preprocess);
 		int tickEndId = C2SDecoder.playId(ServerboundClientTickEndPacket.INSTANCE);
 		RecordingReader reader = recording.reader();
-		this.header = reader.header();
-		int delayMillis = config.s2cDelayMillis >= 0 ? config.s2cDelayMillis : header.pingMillis();
-		this.feed = new RecordFeed(reader, tickEndId, C2SDecoder.playId(new ServerboundPlayerLoadedPacket()), delayMillis * 1000L);
-		this.connection = new ReplayConnection(config.serverResourcePacks);
-		this.motion = new MotionReplayer(config.preprocess.snapTeleportsEnabled(), config.preprocess.teleportSnapDistance);
-		ActionReplayer actions = new ActionReplayer(minecraft, config.preprocess);
-		ReplayPreprocessor preprocessor = new ReplayPreprocessor(config.preprocess, preprocessPlan);
-		this.bootstrap = new ReplayBootstrap(minecraft, job, header, connection);
-		this.ticks = new TickPipeline(minecraft, config, feed, connection, motion, actions, preprocessor, labels, stats);
-		this.pacer = new FramePacer(minecraft, job, clock, stats);
+		try {
+			this.header = reader.header();
+			int delayMillis = config.s2cDelayMillis >= 0 ? config.s2cDelayMillis : header.pingMillis();
+			this.feed = new RecordFeed(reader, tickEndId, C2SDecoder.playId(new ServerboundPlayerLoadedPacket()), delayMillis * 1000L);
+			this.connection = new ReplayConnection(config.serverResourcePacks);
+			this.motion = new MotionReplayer(config.preprocess.snapTeleportsEnabled(), config.preprocess.teleportSnapDistance);
+			ActionReplayer actions = new ActionReplayer(minecraft, config.preprocess);
+			ReplayPreprocessor preprocessor = new ReplayPreprocessor(config.preprocess, preprocessPlan);
+			this.bootstrap = new ReplayBootstrap(minecraft, job, header, connection);
+			this.ticks = new TickPipeline(minecraft, config, feed, connection, motion, actions, preprocessor, labels, stats);
+			this.pacer = new FramePacer(minecraft, job, clock, stats);
+		} catch (Throwable t) {
+			try {
+				reader.close();
+			} catch (IOException suppressed) {
+				t.addSuppressed(suppressed);
+			}
+			throw t;
+		}
 	}
 
 	static void start(Job job, Minecraft minecraft, VirtualClock clock) throws IOException {
-		ReplaySession session = new ReplaySession(job, minecraft, clock, new DiskReplayOutput());
-		current = session;
-		session.bootstrap.connect();
+		startSession(new ReplaySession(job, minecraft, clock, new DiskReplayOutput()));
 	}
 
 	static void startStreaming(Job job, Minecraft minecraft, VirtualClock clock, StreamDaemon daemon) throws IOException {
-		ReplaySession session = new ReplaySession(job, minecraft, clock, new StreamReplayOutput(daemon));
+		startSession(new ReplaySession(job, minecraft, clock, new StreamReplayOutput(daemon)));
+	}
+
+	private static void startSession(ReplaySession session) {
 		current = session;
-		session.bootstrap.connect();
+		try {
+			session.bootstrap.connect();
+		} catch (Throwable t) {
+			current = null;
+			session.closeFeedQuietly();
+			throw t;
+		}
 	}
 
 	boolean isStreaming() {
@@ -120,7 +136,7 @@ public final class ReplaySession {
 					beginPlaying();
 				}
 			}
-			case PLAYING -> pacer.stepPlaying(connection.takeSectionsTouched(), this::deliverAt);
+			case PLAYING -> pacer.stepPlaying(connection::takeSectionsTouched, this::deliverAt);
 			case DRAINING -> stepDraining();
 			case FINISHED -> {
 			}

@@ -165,7 +165,7 @@ public final class LabelMain {
 					if (summary.recordings % 500 == 0) System.out.println("Recordings: " + summary.recordings);
 				}
 				PacketScan.Result scan = source.scan();
-				if (scan.problem() != null || !clip.connection().equals(scan.connection()) || clip.startMicros() < end
+				if (scan.problem() != null || !connectionMatches(clip.connection(), scan.connection()) || clip.startMicros() < end
 					|| clip.endMicros() > scan.activity().playableEnd(scan.end())) {
 					throw new IOException("Clip overlaps or does not match its recording: " + clip);
 				}
@@ -176,5 +176,20 @@ public final class LabelMain {
 				out.newLine();
 			}
 		}
+	}
+
+	static boolean connectionMatches(@Nullable String clipConnection, @Nullable String scanConnection) {
+		if (clipConnection == null || scanConnection == null) {
+			return false;
+		}
+		if (clipConnection.equals(scanConnection)) {
+			return true;
+		}
+		if (clipConnection.startsWith("file:") && scanConnection.startsWith("file:")) {
+			String clipPath = clipConnection.substring("file:".length()).replace('\\', '/');
+			String scanPath = scanConnection.substring("file:".length()).replace('\\', '/');
+			return clipPath.equals(scanPath) || clipPath.endsWith("/" + scanPath);
+		}
+		return false;
 	}
 }
