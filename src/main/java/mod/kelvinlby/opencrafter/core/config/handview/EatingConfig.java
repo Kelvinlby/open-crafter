@@ -9,4 +9,10 @@ public final class EatingConfig {
 	public double scale = 1.0;
 	/** Up-and-down bob, relative to vanilla. */
 	public double bob = 1.0;
+
+	void normalize() {
+		if (offset == null) {
+			offset = Vec3Config.zero();
+		}
+	}
 }

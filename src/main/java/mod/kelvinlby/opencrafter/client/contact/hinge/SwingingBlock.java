@@ -1,6 +1,6 @@
 package mod.kelvinlby.opencrafter.client.contact.hinge;
 
-import mod.kelvinlby.opencrafter.client.contact.anim.Easing;
+import mod.kelvinlby.opencrafter.core.math.Easing;
 import mod.kelvinlby.opencrafter.client.contact.anim.PartMotion;
 import mod.kelvinlby.opencrafter.client.contact.anim.Timeline;
 import mod.kelvinlby.opencrafter.client.worldblock.Settling;

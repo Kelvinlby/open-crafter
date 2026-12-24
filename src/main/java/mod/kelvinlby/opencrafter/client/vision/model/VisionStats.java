@@ -1,4 +1,4 @@
-package mod.kelvinlby.opencrafter.client.vision;
+package mod.kelvinlby.opencrafter.client.vision.model;
 
 import java.util.LinkedHashMap;
 import java.util.Map;

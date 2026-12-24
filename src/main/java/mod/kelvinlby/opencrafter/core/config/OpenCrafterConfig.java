@@ -14,4 +14,44 @@ public final class OpenCrafterConfig {
 	public ContactEffectsConfig contactEffects = new ContactEffectsConfig();
 	public CustomFovConfig customFov = new CustomFovConfig();
 	public FullBrightConfig fullBright = new FullBrightConfig();
+
+	/** Replaces any missing or null sections (e.g. from partial or hand-edited JSON) with defaults. */
+	public void normalize() {
+		if (transport == null) {
+			transport = new TransportConfig();
+		}
+		transport.normalize();
+		if (vision == null) {
+			vision = new VisionConfig();
+		}
+		if (vision.rateMode == null) {
+			vision.rateMode = VisionConfig.RateMode.FIXED_HZ;
+		}
+		if (input == null) {
+			input = new InputConfig();
+		}
+		if (handView == null) {
+			handView = new HandViewConfig();
+		}
+		handView.normalize();
+		if (inventoryView == null) {
+			inventoryView = new InventoryViewConfig();
+		}
+		if (interaction == null) {
+			interaction = new InteractionConfig();
+		}
+		if (gaze == null) {
+			gaze = new GazeConfig();
+		}
+		if (contactEffects == null) {
+			contactEffects = new ContactEffectsConfig();
+		}
+		if (customFov == null) {
+			customFov = new CustomFovConfig();
+		}
+		if (fullBright == null) {
+			fullBright = new FullBrightConfig();
+		}
+		fullBright.normalize();
+	}
 }

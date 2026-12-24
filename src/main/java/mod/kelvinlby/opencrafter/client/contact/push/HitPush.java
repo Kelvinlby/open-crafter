@@ -1,6 +1,6 @@
 package mod.kelvinlby.opencrafter.client.contact.push;
 
-import mod.kelvinlby.opencrafter.client.contact.EffectClock;
+import mod.kelvinlby.opencrafter.client.contact.anim.EffectClock;
 import mod.kelvinlby.opencrafter.client.interaction.event.InteractionEvent;
 import mod.kelvinlby.opencrafter.client.interaction.event.InteractionKind;
 import mod.kelvinlby.opencrafter.client.interaction.event.InteractionListener;

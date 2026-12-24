@@ -1,5 +1,6 @@
 package mod.kelvinlby.opencrafter.client.contact.anim;
 
+import mod.kelvinlby.opencrafter.core.math.Easing;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -13,6 +14,10 @@ class CurvesTest {
 		assertEquals(0.5, Easing.smooth(0.5), 1.0e-9);
 		assertEquals(1.0, Easing.smooth(2), 0.0);
 		assertTrue(Easing.smooth(0.01) < 0.001);
+		assertEquals(0.75, Easing.outQuad(0.5), 1.0e-9);
+		assertEquals(0.875, Easing.outCubic(0.5), 1.0e-9);
+		assertEquals(0.5, Easing.inOutCubic(0.5), 1.0e-9);
+		assertEquals(0.3, Easing.inverseSmooth(Easing.smooth(0.3)), 1.0e-6);
 	}
 
 	@Test

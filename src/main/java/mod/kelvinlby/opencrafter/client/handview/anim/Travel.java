@@ -1,5 +1,7 @@
 package mod.kelvinlby.opencrafter.client.handview.anim;
 
+import mod.kelvinlby.opencrafter.core.math.Easing;
+
 /** A one-way motion: {@link #weight} eases from 0 to 1 over its duration and then stays there. */
 public final class Travel {
 	private double start;

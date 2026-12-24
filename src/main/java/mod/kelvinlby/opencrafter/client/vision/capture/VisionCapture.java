@@ -6,10 +6,12 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import mod.kelvinlby.opencrafter.OpenCrafter;
 import mod.kelvinlby.opencrafter.api.frame.FrameAnnotators;
 import mod.kelvinlby.opencrafter.api.frame.FramePublisher;
-import mod.kelvinlby.opencrafter.client.vision.VisionSettings;
-import mod.kelvinlby.opencrafter.client.vision.VisionStats;
-import mod.kelvinlby.opencrafter.client.vision.VisionStream;
 import mod.kelvinlby.opencrafter.client.vision.gpu.RgbCapturePass;
+import mod.kelvinlby.opencrafter.client.vision.model.CameraMatrices;
+import mod.kelvinlby.opencrafter.client.vision.model.FlowStage;
+import mod.kelvinlby.opencrafter.client.vision.model.VisionSettings;
+import mod.kelvinlby.opencrafter.client.vision.model.VisionStats;
+import mod.kelvinlby.opencrafter.client.vision.model.VisionStream;
 import mod.kelvinlby.opencrafter.client.vision.rate.FramePacer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.util.Util;
@@ -19,7 +21,7 @@ import org.jspecify.annotations.Nullable;
  * Render-thread orchestrator of the vision sensor: decides which frames to capture, issues
  * the GPU work for them and publishes completed readbacks. Never blocks on the GPU.
  */
-public final class VisionCapture {
+public final class VisionCapture implements AutoCloseable {
 	private static final int READBACK_SLOTS = 3;
 
 	private final VisionSettings settings;
@@ -141,6 +143,13 @@ public final class VisionCapture {
 		if (snapshot.wants(stream)) {
 			slot.copy(stream, texture);
 		}
+	}
+
+	@Override
+	public void close() {
+		request = null;
+		readbacks.close();
+		rgbPass.close();
 	}
 
 	private record CaptureRequest(VisionSettings.Snapshot settings, long nanos, long clientTick) {

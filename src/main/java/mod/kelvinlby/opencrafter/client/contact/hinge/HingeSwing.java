@@ -1,6 +1,6 @@
 package mod.kelvinlby.opencrafter.client.contact.hinge;
 
-import mod.kelvinlby.opencrafter.client.contact.EffectClock;
+import mod.kelvinlby.opencrafter.client.contact.anim.EffectClock;
 import mod.kelvinlby.opencrafter.client.contact.anim.HingeFit;
 import mod.kelvinlby.opencrafter.client.contact.anim.PartMotion;
 import mod.kelvinlby.opencrafter.client.contact.anim.QuadPoints;

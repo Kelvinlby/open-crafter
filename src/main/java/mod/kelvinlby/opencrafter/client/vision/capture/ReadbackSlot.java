@@ -5,7 +5,7 @@ import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import mod.kelvinlby.opencrafter.api.frame.StreamSpec;
-import mod.kelvinlby.opencrafter.client.vision.VisionStream;
+import mod.kelvinlby.opencrafter.client.vision.model.VisionStream;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;

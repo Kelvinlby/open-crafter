@@ -1,6 +1,6 @@
 package mod.kelvinlby.opencrafter.client.contact.shrink;
 
-import mod.kelvinlby.opencrafter.client.contact.anim.Easing;
+import mod.kelvinlby.opencrafter.core.math.Easing;
 import mod.kelvinlby.opencrafter.client.contact.anim.Timeline;
 import mod.kelvinlby.opencrafter.client.worldblock.TempBlock;
 import net.minecraft.client.resources.model.geometry.BakedQuad;

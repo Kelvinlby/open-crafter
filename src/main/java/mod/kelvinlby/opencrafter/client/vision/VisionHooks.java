@@ -41,6 +41,11 @@ public final class VisionHooks {
 		flow = flowInstance;
 	}
 
+	static void uninstall() {
+		capture = null;
+		flow = null;
+	}
+
 	static MotionRecorder recorder() {
 		return RECORDER;
 	}

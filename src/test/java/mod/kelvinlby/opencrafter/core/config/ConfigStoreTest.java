@@ -11,6 +11,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -58,5 +59,75 @@ class ConfigStoreTest {
 		assertTrue(a.sameAs(b));
 		b.tcpPort = 1234;
 		assertFalse(a.sameAs(b));
+	}
+
+	@Test
+	void corruptJsonIsBackedUpAndReplacedWithDefaults() throws Exception {
+		Path file = dir.resolve("broken.json");
+		String corrupt = "{ not valid json !!!";
+		Files.writeString(file, corrupt);
+
+		ConfigStore store = ConfigStore.load(file);
+
+		Path backup = dir.resolve("broken.json.corrupt");
+		assertTrue(Files.exists(backup), "Corrupt config must be backed up");
+		assertEquals(corrupt, Files.readString(backup));
+		assertNotNull(store.get().vision);
+		assertEquals(VisionConfig.RateMode.FIXED_HZ, store.get().vision.rateMode);
+		// The repaired file itself should now reload cleanly.
+		assertEquals(20.0, ConfigStore.load(file).get().vision.fixedHz);
+	}
+
+	@Test
+	void explicitNullSectionsAreNormalizedToDefaults() throws Exception {
+		Path file = dir.resolve("nulls.json");
+		Files.writeString(file, """
+			{
+			  "transport": null,
+			  "vision": null,
+			  "input": null,
+			  "handView": { "swing": null, "mainHand": { "scale": null }, "eating": null },
+			  "inventoryView": null,
+			  "interaction": null,
+			  "gaze": null,
+			  "contactEffects": null,
+			  "customFov": null,
+			  "fullBright": { "overworldMode": null }
+			}
+			""");
+
+		OpenCrafterConfig config = ConfigStore.load(file).get();
+
+		assertNotNull(config.transport);
+		assertNotNull(config.transport.listen);
+		assertNotNull(config.vision);
+		assertNotNull(config.vision.rateMode);
+		assertNotNull(config.input);
+		assertNotNull(config.handView);
+		assertNotNull(config.handView.swing);
+		assertNotNull(config.handView.swing.leftClick);
+		assertNotNull(config.handView.mainHand.scale);
+		assertNotNull(config.handView.eating.offset);
+		assertNotNull(config.inventoryView);
+		assertNotNull(config.interaction);
+		assertNotNull(config.gaze);
+		assertNotNull(config.contactEffects);
+		assertNotNull(config.customFov);
+		assertNotNull(config.fullBright);
+		assertNotNull(config.fullBright.overworldMode);
+	}
+
+	@Test
+	void loadsAndSavesRelativePathWithNullParent() throws Exception {
+		Path relative = Path.of("opencrafter-test-null-parent-" + System.nanoTime() + ".json");
+		assertEquals(null, relative.getParent());
+		try {
+			ConfigStore store = ConfigStore.load(relative);
+			assertTrue(Files.exists(relative));
+			assertEquals(20.0, store.get().vision.fixedHz);
+		} finally {
+			Files.deleteIfExists(relative);
+			Files.deleteIfExists(Path.of(relative + ".tmp"));
+		}
 	}
 }

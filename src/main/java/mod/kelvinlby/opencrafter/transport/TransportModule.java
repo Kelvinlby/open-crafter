@@ -128,12 +128,14 @@ public final class TransportModule implements AutoCloseable, FramePublisher {
 	/** Human-readable state, without the token. */
 	public Map<String, Object> describe() {
 		Endpoint endpoint = endpoint();
+		Path ringPath = ringPath();
+		Path discoveryFile = discoveryFile();
 		Map<String, Object> state = new LinkedHashMap<>();
 		state.put("instance", instance);
 		state.put("endpoint", endpoint == null ? null : endpoint.uri());
 		state.put("token_required", token() != null);
-		state.put("shm", ringPath());
-		state.put("discovery_file", discoveryFile());
+		state.put("shm", ringPath == null ? null : ringPath.toString());
+		state.put("discovery_file", discoveryFile == null ? null : discoveryFile.toString());
 		state.put("connections", connectionCount());
 		return state;
 	}

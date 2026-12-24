@@ -1,4 +1,4 @@
-package mod.kelvinlby.opencrafter.client.vision;
+package mod.kelvinlby.opencrafter.client.vision.model;
 
 import mod.kelvinlby.opencrafter.core.config.ConfigStore;
 import mod.kelvinlby.opencrafter.core.config.VisionConfig;

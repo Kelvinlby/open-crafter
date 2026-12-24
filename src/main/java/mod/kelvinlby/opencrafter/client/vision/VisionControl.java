@@ -2,6 +2,9 @@ package mod.kelvinlby.opencrafter.client.vision;
 
 import mod.kelvinlby.opencrafter.api.frame.FramePublisher;
 import mod.kelvinlby.opencrafter.client.compat.ShaderModCompat;
+import mod.kelvinlby.opencrafter.client.vision.model.VisionSettings;
+import mod.kelvinlby.opencrafter.client.vision.model.VisionStats;
+import mod.kelvinlby.opencrafter.client.vision.model.VisionStream;
 import mod.kelvinlby.opencrafter.core.config.VisionConfig.RateMode;
 
 import java.util.ArrayList;

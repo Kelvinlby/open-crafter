@@ -1,8 +1,8 @@
-package mod.kelvinlby.opencrafter.client.vision.capture;
+package mod.kelvinlby.opencrafter.client.vision.model;
 
 import com.mojang.renderpearl.api.textures.GpuTexture;
 
-/** The flow and depth part of a capture, driven by {@link VisionCapture} on the render thread. */
+/** The flow and depth stage of a capture, driven on the render thread. */
 public interface FlowStage {
 	/**
 	 * GPU textures holding the published flow and depth streams (top row first), valid until the

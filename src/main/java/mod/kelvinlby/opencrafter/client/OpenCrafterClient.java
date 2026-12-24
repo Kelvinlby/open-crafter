@@ -69,8 +69,18 @@ public final class OpenCrafterClient implements ClientModInitializer {
 		config.onReplace((old, edited) -> reopenTransportIfChanged(transport, old, edited));
 		SettingsScreen.install(config, transport, VISION.control());
 		SettingsCommand.register();
-		ClientLifecycleEvents.CLIENT_STOPPING.register(client -> transport.close());
+		ClientLifecycleEvents.CLIENT_STOPPING.register(client -> shutdown(transport));
 		OpenCrafter.LOGGER.info("open-crafter ready with {} ops", handlers.all().size());
+	}
+
+	private static void shutdown(TransportModule transport) {
+		try {
+			VISION.close();
+		} catch (RuntimeException e) {
+			OpenCrafter.LOGGER.warn("Error while closing vision GPU resources", e);
+		} finally {
+			transport.close();
+		}
 	}
 
 	/**

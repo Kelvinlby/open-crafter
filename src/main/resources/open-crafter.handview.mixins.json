@@ -9,10 +9,7 @@
 		"HandRendererMixin",
 		"ItemStackRenderStateAccessor",
 		"LayerRenderStateAccessor",
-		"LevelRendererFlightMixin",
-		"LivingEntitySwingMixin",
-		"RenderSectionRegionMixin",
-		"SodiumLevelSliceMixin"
+		"LivingEntitySwingMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

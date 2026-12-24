@@ -208,4 +208,18 @@ class MsgPackTest {
 		writer.writeValue(1);
 		assertArrayEquals(bytes(1), writer.toByteArray());
 	}
+
+	@Test
+	void rawBufferAndReadOnlyViewExposeWrittenBytesWithoutCopy() {
+		MsgPackWriter writer = new MsgPackWriter(16);
+		writer.writeValue(Map.of("ok", true));
+		byte[] expected = writer.toByteArray();
+		assertArrayEquals(expected, Arrays.copyOf(writer.rawBuffer(), writer.size()));
+		ByteBuffer view = writer.asByteBuffer();
+		assertTrue(view.isReadOnly());
+		assertEquals(expected.length, view.remaining());
+		byte[] fromView = new byte[view.remaining()];
+		view.get(fromView);
+		assertArrayEquals(expected, fromView);
+	}
 }

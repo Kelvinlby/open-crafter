@@ -2,27 +2,26 @@ package mod.kelvinlby.opencrafter.client.vision.flow;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
-import mod.kelvinlby.opencrafter.client.vision.capture.CameraMatrices;
-import mod.kelvinlby.opencrafter.client.vision.capture.FlowStage;
-import com.mojang.blaze3d.vertex.VertexConsumer;
 import mod.kelvinlby.opencrafter.client.vision.gpu.FullscreenPass;
-import mod.kelvinlby.opencrafter.client.vision.gui.GuiElementRecorder;
-import mod.kelvinlby.opencrafter.client.vision.gui.GuiFlowRenderer;
-import net.minecraft.client.renderer.state.gui.GuiElementRenderState;
 import mod.kelvinlby.opencrafter.client.vision.gpu.SizedTexture;
 import mod.kelvinlby.opencrafter.client.vision.gpu.VisionPipelines;
+import mod.kelvinlby.opencrafter.client.vision.gui.GuiElementRecorder;
+import mod.kelvinlby.opencrafter.client.vision.gui.GuiFlowRenderer;
 import mod.kelvinlby.opencrafter.client.vision.hud.GuiMaskDraw;
 import mod.kelvinlby.opencrafter.client.vision.hud.GuiMaskRenderer;
+import mod.kelvinlby.opencrafter.client.vision.model.CameraMatrices;
+import mod.kelvinlby.opencrafter.client.vision.model.FlowStage;
 import mod.kelvinlby.opencrafter.client.vision.record.MotionRecorder;
 import mod.kelvinlby.opencrafter.client.vision.record.RecordPhase;
+import net.minecraft.client.renderer.state.gui.GuiElementRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import org.joml.Matrix4fc;
-import org.joml.Vector4f;
 
 import java.util.List;
 
@@ -46,13 +45,7 @@ public final class FlowRenderer implements FlowStage, AutoCloseable {
 	private final GuiMaskRenderer guiMask = new GuiMaskRenderer();
 	private FrameSnapshot previous = new FrameSnapshot();
 	private FrameSnapshot current = new FrameSnapshot();
-	private final SizedTexture work = new SizedTexture("flow work", VisionPipelines.FLOW_WORK_FORMAT);
-	private final SizedTexture sceneWork = new SizedTexture("scene flow work", VisionPipelines.FLOW_WORK_FORMAT);
-	private final SizedTexture opticalFlowOut = new SizedTexture("optical flow", VisionPipelines.FLOW_FORMAT);
-	private final SizedTexture occludedOut = new SizedTexture("flow occluded", VisionPipelines.OCCLUDED_FORMAT);
-	private final SizedTexture sceneFlowRows = new SizedTexture("scene flow rows", VisionPipelines.FLOW_WORK_FORMAT);
-	private final SizedTexture sceneFlowOut = new SizedTexture("scene flow", VisionPipelines.DEPTH_FORMAT);
-	private final SizedTexture depthOut = new SizedTexture("depth", VisionPipelines.DEPTH_FORMAT);
+	private final FlowTargets targets = new FlowTargets();
 	private final MotionMesh worldMesh = new MotionMesh("flow world motion mesh");
 	private final MotionMesh handMesh = new MotionMesh("flow hand motion mesh");
 	private final GuiElementRecorder guiRecorder = new GuiElementRecorder();
@@ -88,20 +81,20 @@ public final class FlowRenderer implements FlowStage, AutoCloseable {
 		current.geometry = recorder.finishFrame();
 		current.gui = guiRecorder.finishFrame(width, height);
 		current.finish(zeroToOne());
-		ensureOutputs(width, height);
+		targets.ensureOutputs(width, height);
 		uniforms().upload(previous.camera, current.camera, width, height, zeroToOne());
 		boolean hasReference = computeFlow && hasReference(width, height);
 		long from = hasReference ? previous.frameIndex : -1L;
 		if (hasReference) {
 			computeFlow(width, height);
 		} else {
-			clearFlowOutputs();
+			targets.clearFlowOutputs();
 		}
 		drawDepth();
 		current.frameIndex = frameIndex;
 		CameraMatrices matrices = current.camera.matrices();
 		swapSnapshots();
-		return new Output(opticalFlowOut.texture(), sceneFlowOut.texture(), occludedOut.texture(), depthOut.texture(), from, matrices);
+		return targets.output(from, matrices);
 	}
 
 	@Override
@@ -194,17 +187,8 @@ public final class FlowRenderer implements FlowStage, AutoCloseable {
 			&& previous.motionTracked && current.motionTracked;
 	}
 
-	private void ensureOutputs(int width, int height) {
-		opticalFlowOut.ensureSize(width, height);
-		occludedOut.ensureSize(width, height);
-		sceneFlowOut.ensureSize(width * VisionPipelines.SCENE_FLOW_COMPONENTS, height);
-		depthOut.ensureSize(width, height);
-	}
-
 	private void computeFlow(int width, int height) {
-		work.ensureSize(width, height);
-		sceneWork.ensureSize(width, height);
-		sceneFlowRows.ensureSize(width, height);
+		targets.ensureWork(width, height);
 		drawStatic();
 		if (previous.geometry != null) {
 			drawMotion(RecordPhase.WORLD, worldMesh, VisionPipelines.FLOW_MOTION_WORLD, previous.worldDepth);
@@ -220,7 +204,7 @@ public final class FlowRenderer implements FlowStage, AutoCloseable {
 			bindFlowUniforms(pass);
 			pass.setUniform("PrevWorldDepth", previous.worldDepth.view(), FullscreenPass.nearest());
 			pass.setUniform("PrevHandDepth", previous.handDepth.view(), FullscreenPass.nearest());
-		}, work.view(), sceneWork.view());
+		}, targets.workView(), targets.sceneWorkView());
 	}
 
 	private void drawMotion(RecordPhase phase, MotionMesh mesh, RenderPipeline pipeline, SizedTexture prevDepth) {
@@ -229,8 +213,8 @@ public final class FlowRenderer implements FlowStage, AutoCloseable {
 			return;
 		}
 		RenderPassDescriptor descriptor = RenderPassDescriptor.builder(() -> "open-crafter flow motion " + phase)
-			.withColorAttachment(work.view())
-			.withColorAttachment(sceneWork.view())
+			.withColorAttachment(targets.workView())
+			.withColorAttachment(targets.sceneWorkView())
 			.build();
 		try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(descriptor)) {
 			pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline));
@@ -247,19 +231,19 @@ public final class FlowRenderer implements FlowStage, AutoCloseable {
 
 	private void resolve() {
 		FullscreenPass.draw("flow resolve", VisionPipelines.FLOW_RESOLVE, pass -> {
-			pass.setUniform("FlowWork", work.view(), FullscreenPass.nearest());
-			pass.setUniform("SceneWork", sceneWork.view(), FullscreenPass.nearest());
+			pass.setUniform("FlowWork", targets.workView(), FullscreenPass.nearest());
+			pass.setUniform("SceneWork", targets.sceneWorkView(), FullscreenPass.nearest());
 			pass.setUniform("PrevHudMask", previous.hudMask.view(), FullscreenPass.nearest());
 			pass.setUniform("GuiFlow", guiFlow.flowView(), FullscreenPass.nearest());
 			pass.setUniform("CurGuiCover", guiFlow.coverView(), FullscreenPass.nearest());
-		}, opticalFlowOut.view(), occludedOut.view(), sceneFlowRows.view());
+		}, targets.opticalFlowView(), targets.occludedView(), targets.sceneFlowRowsView());
 	}
 
 	/** Three R32F texels per pixel, so the readback is exactly (H, W, 3) floats. */
 	private void packSceneFlow() {
 		FullscreenPass.draw("scene flow pack", VisionPipelines.PACK_VEC3,
-			pass -> pass.setUniform("InSampler", sceneFlowRows.view(), FullscreenPass.nearest()),
-			sceneFlowOut.view());
+			pass -> pass.setUniform("InSampler", targets.sceneFlowRowsView(), FullscreenPass.nearest()),
+			targets.sceneFlowOutView());
 	}
 
 	private void drawDepth() {
@@ -268,7 +252,7 @@ public final class FlowRenderer implements FlowStage, AutoCloseable {
 			pass.setUniform("CurWorldDepth", current.worldDepth.view(), FullscreenPass.nearest());
 			pass.setUniform("CurHandDepth", current.handDepth.view(), FullscreenPass.nearest());
 			pass.setUniform("CurHudMask", current.hudMask.view(), FullscreenPass.nearest());
-		}, depthOut.view());
+		}, targets.depthOutView());
 	}
 
 	/** Uniforms shared by the static and motion passes: the block plus the current-frame snapshots. */
@@ -276,13 +260,6 @@ public final class FlowRenderer implements FlowStage, AutoCloseable {
 		pass.setUniform(FlowUniforms.NAME, uniforms().buffer());
 		pass.setUniform("CurWorldDepth", current.worldDepth.view(), FullscreenPass.nearest());
 		pass.setUniform("CurHandDepth", current.handDepth.view(), FullscreenPass.nearest());
-	}
-
-	private void clearFlowOutputs() {
-		Vector4f zero = new Vector4f();
-		RenderSystem.getDevice().createCommandEncoder().clearColorTexture(opticalFlowOut.texture(), zero);
-		RenderSystem.getDevice().createCommandEncoder().clearColorTexture(sceneFlowOut.texture(), zero);
-		RenderSystem.getDevice().createCommandEncoder().clearColorTexture(occludedOut.texture(), zero);
 	}
 
 	private void swapSnapshots() {
@@ -306,13 +283,7 @@ public final class FlowRenderer implements FlowStage, AutoCloseable {
 	public void close() {
 		previous.close();
 		current.close();
-		work.close();
-		sceneWork.close();
-		opticalFlowOut.close();
-		occludedOut.close();
-		sceneFlowRows.close();
-		sceneFlowOut.close();
-		depthOut.close();
+		targets.close();
 		worldMesh.close();
 		handMesh.close();
 		guiFlow.close();

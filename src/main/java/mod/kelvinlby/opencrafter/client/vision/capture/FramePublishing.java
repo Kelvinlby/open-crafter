@@ -3,8 +3,8 @@ package mod.kelvinlby.opencrafter.client.vision.capture;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import mod.kelvinlby.opencrafter.api.frame.FramePublisher;
 import mod.kelvinlby.opencrafter.api.frame.FrameSlot;
-import mod.kelvinlby.opencrafter.client.vision.VisionStats;
-import mod.kelvinlby.opencrafter.client.vision.VisionStream;
+import mod.kelvinlby.opencrafter.client.vision.model.VisionStats;
+import mod.kelvinlby.opencrafter.client.vision.model.VisionStream;
 
 import java.nio.ByteBuffer;
 

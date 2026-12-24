@@ -1,8 +1,9 @@
 package mod.kelvinlby.opencrafter.client.vision.debug;
 
 import mod.kelvinlby.opencrafter.OpenCrafter;
-import mod.kelvinlby.opencrafter.client.input.keys.KeyMappings;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.player.LocalPlayer;
@@ -37,6 +38,9 @@ public final class DebugScenario {
 	}
 
 	public static void installIfRequested() {
+		if (!FabricLoader.getInstance().isDevelopmentEnvironment()) {
+			return;
+		}
 		String world = System.getProperty("opencrafter.vision.debugWorld");
 		if (world == null) {
 			return;
@@ -74,7 +78,7 @@ public final class DebugScenario {
 		int period = Integer.getInteger("opencrafter.vision.debugHotbarPeriod", 0);
 		if (period > 0 && (ticksInWorld - SETTLE_TICKS) % period == 0) {
 			int next = (ticksInWorld - SETTLE_TICKS) / period % minecraft.options.keyHotbarSlots.length;
-			KeyMappings.click(minecraft.options.keyHotbarSlots[next]);
+			KeyMapping.click(minecraft.options.keyHotbarSlots[next].getDefaultKey());
 		}
 	}
 
@@ -82,7 +86,7 @@ public final class DebugScenario {
 	private void useNow(Minecraft minecraft) {
 		int period = Integer.getInteger("opencrafter.vision.debugUsePeriod", 0);
 		if (period > 0 && (ticksInWorld - SETTLE_TICKS) % period == 0) {
-			KeyMappings.click(minecraft.options.keyUse);
+			KeyMapping.click(minecraft.options.keyUse.getDefaultKey());
 		}
 	}
 

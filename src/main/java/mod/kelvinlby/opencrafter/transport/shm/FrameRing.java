@@ -10,7 +10,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.lang.invoke.VarHandle;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -142,9 +141,9 @@ public final class FrameRing implements FramePublisher, AutoCloseable {
 
 	synchronized void writeMeta(RingSlot slot, Map<String, Object> meta) {
 		requireUnfinished(slot);
-		byte[] encoded = encodeMeta(meta);
-		slot.mapping.putBytes(slot.base + S_META, encoded, encoded.length);
-		slot.mapping.putInt(slot.base + S_META_SIZE, encoded.length);
+		int length = encodeMeta(meta);
+		slot.mapping.putBytes(slot.base + S_META, metaWriter.rawBuffer(), length);
+		slot.mapping.putInt(slot.base + S_META_SIZE, length);
 	}
 
 	void commit(RingSlot slot, long frameIndex, long captureNanos) {
@@ -169,7 +168,7 @@ public final class FrameRing implements FramePublisher, AutoCloseable {
 
 	private void initialize() throws IOException {
 		relayout(HEADER_SIZE, SLOT_HEADER_SIZE);
-		writeIdentity();
+		RingHeaderWriter.writeIdentity(mapping);
 	}
 
 	private boolean ensureSlotSize(long required) {
@@ -203,7 +202,7 @@ public final class FrameRing implements FramePublisher, AutoCloseable {
 		ensureFileSize(fileSize);
 		RingMapping next = RingMapping.map(channel, fileSize, slotCount, slotSize, slotsOffset);
 		next.putLongVolatile(H_GENERATION, changing);
-		writeLayout(next);
+		RingHeaderWriter.writeLayout(next, slotCount);
 		resetBookkeeping();
 		mapping = next;
 		generation = changing + 1;
@@ -211,36 +210,6 @@ public final class FrameRing implements FramePublisher, AutoCloseable {
 		if (previous != null) {
 			previous.release();
 		}
-	}
-
-	private void writeLayout(RingMapping target) {
-		target.putInt(H_SLOT_COUNT, slotCount);
-		target.putInt(H_MAX_STREAMS, MAX_STREAMS);
-		target.putLong(H_SLOT_SIZE, target.slotSize);
-		target.putLong(H_SLOTS_OFFSET, target.slotsOffset);
-		target.putLong(H_LATEST, 0);
-		target.putLong(H_WRITER_PID, ProcessHandle.current().pid());
-		target.putInt(H_SLOT_HEADER_SIZE, SLOT_HEADER_SIZE);
-		target.putInt(H_META_CAPACITY, META_CAPACITY);
-		for (int slot = 0; slot < slotCount; slot++) {
-			clearSlotHeader(target, target.slotBase(slot));
-		}
-	}
-
-	private static void clearSlotHeader(RingMapping target, long base) {
-		target.putLong(base + S_SEQ, 0);
-		target.putLong(base + S_FRAME_INDEX, 0);
-		target.putLong(base + S_CAPTURE_NANOS, 0);
-		target.putLong(base + S_COMMIT, 0);
-		target.putInt(base + S_STREAM_COUNT, 0);
-		target.putInt(base + S_META_SIZE, 0);
-	}
-
-	/** Magic and version go last, so a reader never sees a half-initialised file as valid. */
-	private void writeIdentity() {
-		mapping.putInt(H_VERSION, VERSION);
-		VarHandle.storeStoreFence();
-		mapping.putInt(H_MAGIC, MAGIC);
 	}
 
 	private void resetBookkeeping() {
@@ -273,27 +242,9 @@ public final class FrameRing implements FramePublisher, AutoCloseable {
 		mapping.retain();
 		RingSlot slot = new RingSlot(this, mapping, index, plan);
 		mapping.putLongBeforeLaterStores(slot.base + S_SEQ, ++sequences[index]);
-		writeStreamTable(slot);
+		RingHeaderWriter.writeStreamTable(mapping, slot.base, slot.plan);
 		mapping.putInt(slot.base + S_META_SIZE, 0);
 		return slot;
-	}
-
-	private void writeStreamTable(RingSlot slot) {
-		List<StreamSpec> streams = slot.plan.streams();
-		for (int i = 0; i < streams.size(); i++) {
-			writeStreamEntry(slot.base + streamEntry(i), streams.get(i), slot.plan.offsets()[i]);
-		}
-		mapping.putInt(slot.base + S_STREAM_COUNT, streams.size());
-	}
-
-	private void writeStreamEntry(long entry, StreamSpec spec, long offset) {
-		mapping.putPadded(entry + E_NAME, SlotPlan.nameBytes(spec), NAME_BYTES);
-		mapping.putPadded(entry + E_DTYPE, SlotPlan.dtypeBytes(spec), DTYPE_BYTES);
-		mapping.putInt(entry + E_CHANNELS, spec.channels());
-		mapping.putInt(entry + E_WIDTH, spec.width());
-		mapping.putInt(entry + E_HEIGHT, spec.height());
-		mapping.putLong(entry + E_OFFSET, offset);
-		mapping.putLong(entry + E_SIZE, spec.byteSize());
 	}
 
 	/** Marks the slot finished; true when it still belongs to the live layout. */
@@ -310,9 +261,7 @@ public final class FrameRing implements FramePublisher, AutoCloseable {
 
 	private long publish(RingSlot slot, long frameIndex, long captureNanos) {
 		long sequence = ++commitCounter;
-		mapping.putLong(slot.base + S_FRAME_INDEX, frameIndex);
-		mapping.putLong(slot.base + S_CAPTURE_NANOS, captureNanos);
-		mapping.putLong(slot.base + S_COMMIT, sequence);
+		RingHeaderWriter.writeCommitFields(mapping, slot.base, frameIndex, captureNanos, sequence);
 		endWrite(slot.index);
 		mapping.putLongRelease(H_LATEST, packLatest(sequence, slot.index));
 		committedAt[slot.index] = sequence;
@@ -324,17 +273,18 @@ public final class FrameRing implements FramePublisher, AutoCloseable {
 		mapping.putLongRelease(mapping.slotBase(index) + S_SEQ, ++sequences[index]);
 	}
 
-	private byte[] encodeMeta(Map<String, Object> meta) {
+	private int encodeMeta(Map<String, Object> meta) {
 		metaWriter.reset();
 		try {
 			metaWriter.writeValue(meta == null ? Map.of() : meta);
 		} catch (MsgPackException e) {
 			throw new IllegalArgumentException("Frame meta is not encodable: " + e.getMessage(), e);
 		}
-		if (metaWriter.size() > META_CAPACITY) {
-			throw new IllegalArgumentException("Frame meta is " + metaWriter.size() + " bytes, limit " + META_CAPACITY);
+		int length = metaWriter.size();
+		if (length > META_CAPACITY) {
+			throw new IllegalArgumentException("Frame meta is " + length + " bytes, limit " + META_CAPACITY);
 		}
-		return metaWriter.toByteArray();
+		return length;
 	}
 
 	private static void requireUnfinished(RingSlot slot) {

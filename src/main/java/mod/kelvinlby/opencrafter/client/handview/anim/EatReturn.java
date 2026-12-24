@@ -1,5 +1,7 @@
 package mod.kelvinlby.opencrafter.client.handview.anim;
 
+import mod.kelvinlby.opencrafter.core.math.Easing;
+
 /**
  * The eating pose's way back to the hand after a use ends: it starts from where the pose was
  * and eases down to rest instead of vanilla's jump.

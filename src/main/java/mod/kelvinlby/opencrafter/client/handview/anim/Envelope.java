@@ -1,5 +1,7 @@
 package mod.kelvinlby.opencrafter.client.handview.anim;
 
+import mod.kelvinlby.opencrafter.core.math.Easing;
+
 /**
  * A level in [0, 1] that rises while a button is held and falls back to 0 once it is let go,
  * always continuing from where it is. Time is in ticks (fractional between ticks).
@@ -71,7 +73,7 @@ public final class Envelope {
 		double t = now - phaseStart;
 		return switch (phase) {
 			case IDLE -> 0;
-			case RISE -> from + (1 - from) * Easing.out(t / riseTicks);
+			case RISE -> from + (1 - from) * Easing.outCubic(t / riseTicks);
 			case HOLD -> 1;
 			case FALL -> from * (1 - Easing.smooth(t / fallTicks));
 		};

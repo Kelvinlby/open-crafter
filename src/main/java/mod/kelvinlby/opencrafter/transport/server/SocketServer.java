@@ -133,10 +133,18 @@ public final class SocketServer implements AutoCloseable {
 	}
 
 	private void register(SocketChannel channel) {
+		if (closed) {
+			closeChannelQuietly(channel);
+			return;
+		}
 		setNoDelay(channel);
 		Connection connection = new Connection(nextId.incrementAndGet(), channel, dispatcher, this::unregister);
 		connections.add(connection);
 		connectionCount.incrementAndGet();
+		if (closed) {
+			connection.close();
+			return;
+		}
 		try {
 			connection.start(hello, token);
 		} catch (RuntimeException e) {
@@ -145,6 +153,14 @@ public final class SocketServer implements AutoCloseable {
 		}
 		if (closed) {
 			connection.close();
+		}
+	}
+
+	private static void closeChannelQuietly(SocketChannel channel) {
+		try {
+			channel.close();
+		} catch (IOException e) {
+			LOGGER.debug("Closing rejected backend connection failed", e);
 		}
 	}
 

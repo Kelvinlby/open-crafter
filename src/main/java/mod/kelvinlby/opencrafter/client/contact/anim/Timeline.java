@@ -1,5 +1,7 @@
 package mod.kelvinlby.opencrafter.client.contact.anim;
 
+import mod.kelvinlby.opencrafter.core.math.Easing;
+
 /**
  * Progress of an effect that starts the first time it is shown, so the first frame shows it
  * exactly as the world looked before (no jump however late the outcome arrived). One that is not

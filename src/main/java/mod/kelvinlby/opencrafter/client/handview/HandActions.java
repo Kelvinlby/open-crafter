@@ -44,10 +44,9 @@ final class HandActions implements InteractionListener {
 	private final BlockFlights flights;
 	private final ContactAim aims;
 	private final BreakRun breaks = new BreakRun();
-	/** Per shown hand: the tick its last action was sent on, and the right click waiting to be confirmed. */
+	/** Per shown hand: the tick its last action was sent on. */
 	private final long[] actionTicks = {Long.MIN_VALUE, Long.MIN_VALUE};
-	private final @Nullable InteractionEvent[] pendingRight = new InteractionEvent[2];
-	private final long[] pendingTicks = {Long.MIN_VALUE, Long.MIN_VALUE};
+	private final PendingRightClicks pendingRight = new PendingRightClicks();
 	private long ticks;
 
 	HandActions(Supplier<@Nullable HandViewConfig> config, SwingAnimator swings, BlockFlights flights, ContactAim aims) {
@@ -111,7 +110,7 @@ final class HandActions implements InteractionListener {
 		HandViewConfig active = config.get();
 		LocalPlayer player = Minecraft.getInstance().player;
 		InteractionHand hand = active == null ? InteractionHand.MAIN_HAND : shown(active.swing, actingHand(event));
-		boolean pending = takePending(event, hand);
+		boolean pending = pendingRight.take(hand, event);
 		if (active == null || player == null || !outcome.effect()) {
 			return;
 		}
@@ -138,8 +137,8 @@ final class HandActions implements InteractionListener {
 			swings.playNeutral(hand, swingTicks(player, active.swing));
 			return;
 		}
-		InteractionEvent pending = pendingRight[hand.ordinal()];
-		if (pending != null && pendingTicks[hand.ordinal()] == ticks && takePending(pending, hand)) {
+		InteractionEvent pending = pendingRight.confirmOnSwing(hand, ticks);
+		if (pending != null) {
 			playRight(active.swing, player, pending, hand, true);
 		}
 	}
@@ -192,18 +191,7 @@ final class HandActions implements InteractionListener {
 
 	private void awaitConfirmation(InteractionEvent event, InteractionHand hand) {
 		actionTicks[hand.ordinal()] = ticks;
-		pendingTicks[hand.ordinal()] = ticks;
-		pendingRight[hand.ordinal()] = event;
-	}
-
-	/** True (and no longer waiting) when {@code event} was the right click waiting on {@code hand}. */
-	private boolean takePending(InteractionEvent event, InteractionHand hand) {
-		InteractionEvent pending = pendingRight[hand.ordinal()];
-		if (pending == null || pending.id() != event.id()) {
-			return false;
-		}
-		pendingRight[hand.ordinal()] = null;
-		return true;
+		pendingRight.await(hand, event, ticks);
 	}
 
 	/** {@code event} now drives {@code hand}: its swings this tick belong to it, and the hand turns to its contact when off the crosshair. */

@@ -23,7 +23,6 @@
 		]
 	},
 	"mixins": [
-		"open-crafter.mixins.json",
 		{
 			"config": "open-crafter.vision.mixins.json",
 			"environment": "client"

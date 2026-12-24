@@ -2,7 +2,7 @@ package mod.kelvinlby.opencrafter.client.vision.capture;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.commands.GpuFence;
-import mod.kelvinlby.opencrafter.client.vision.VisionStream;
+import mod.kelvinlby.opencrafter.client.vision.model.VisionStream;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;

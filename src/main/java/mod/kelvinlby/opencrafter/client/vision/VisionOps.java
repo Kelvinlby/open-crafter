@@ -3,6 +3,8 @@ package mod.kelvinlby.opencrafter.client.vision;
 import mod.kelvinlby.opencrafter.api.Args;
 import mod.kelvinlby.opencrafter.api.ThreadAffinity;
 import mod.kelvinlby.opencrafter.api.handler.HandlerRegistry;
+import mod.kelvinlby.opencrafter.client.vision.model.VisionSettings;
+import mod.kelvinlby.opencrafter.client.vision.model.VisionStream;
 import mod.kelvinlby.opencrafter.core.config.VisionConfig.RateMode;
 
 import java.util.EnumSet;

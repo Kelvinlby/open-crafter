@@ -1,4 +1,4 @@
-package mod.kelvinlby.opencrafter.client.contact;
+package mod.kelvinlby.opencrafter.client.contact.anim;
 
 import net.minecraft.client.Minecraft;
 
@@ -6,7 +6,7 @@ import net.minecraft.client.Minecraft;
 public final class EffectClock {
 	private long ticks;
 
-	void tick() {
+	public void tick() {
 		ticks++;
 	}
 

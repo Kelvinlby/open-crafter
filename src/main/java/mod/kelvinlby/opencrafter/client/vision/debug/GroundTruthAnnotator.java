@@ -2,6 +2,7 @@ package mod.kelvinlby.opencrafter.client.vision.debug;
 
 import mod.kelvinlby.opencrafter.api.frame.FrameAnnotator;
 import mod.kelvinlby.opencrafter.api.frame.FrameAnnotators;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -35,7 +36,7 @@ public final class GroundTruthAnnotator implements FrameAnnotator {
 	private static final double ENTITY_RANGE = 48.0;
 
 	public static void registerIfRequested(FrameAnnotators annotators) {
-		if (Boolean.getBoolean("opencrafter.vision.groundTruth")) {
+		if (FabricLoader.getInstance().isDevelopmentEnvironment() && Boolean.getBoolean("opencrafter.vision.groundTruth")) {
 			annotators.register(new GroundTruthAnnotator());
 		}
 	}

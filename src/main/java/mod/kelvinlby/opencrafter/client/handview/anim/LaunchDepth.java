@@ -1,5 +1,7 @@
 package mod.kelvinlby.opencrafter.client.handview.anim;
 
+import mod.kelvinlby.opencrafter.core.math.Easing;
+
 /**
  * How far toward the eye a flight leaving the hand is drawn. Shrinking it about the eye keeps it
  * exactly where it is on screen and only brings it nearer, so it leaves the hand in front of

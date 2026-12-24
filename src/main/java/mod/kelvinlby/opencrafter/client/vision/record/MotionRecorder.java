@@ -14,11 +14,9 @@ import org.joml.Matrix4f;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -47,8 +45,7 @@ public final class MotionRecorder {
 	private final Map<SubmitKey, Integer> ordinals = new HashMap<>();
 	private final Map<Object, SubmitKey> submitKeys = new IdentityHashMap<>();
 	private final Map<Object, Integer> entityIds = new IdentityHashMap<>();
-	private final Map<Object, Map<Object, List<SubmitKey>>> particleQuads = new IdentityHashMap<>();
-	private @Nullable Object currentParticle;
+	private final ParticleMotionTracker particles = new ParticleMotionTracker();
 	private @Nullable GeometryRecord preparing;
 	private Matrix4f groupModelView = new Matrix4f();
 
@@ -59,8 +56,7 @@ public final class MotionRecorder {
 		ordinals.clear();
 		submitKeys.clear();
 		entityIds.clear();
-		particleQuads.clear();
-		currentParticle = null;
+		particles.reset();
 		preparing = null;
 	}
 
@@ -168,59 +164,19 @@ public final class MotionRecorder {
 	// ---- particles: one key per emitted quad, owned by the particle instance ----
 
 	public void setCurrentParticle(@Nullable Object particle) {
-		currentParticle = particle;
+		particles.setCurrent(particle);
 	}
 
 	public void onParticleQuad(Object renderState, Object layer) {
 		if (frame == null) {
 			return;
 		}
-		SubmitKey key = currentParticle == null ? null : nextKey(RecordPhase.WORLD, currentParticle, PARTICLE_QUAD);
-		particleQuads.computeIfAbsent(renderState, ignored -> new IdentityHashMap<>())
-			.computeIfAbsent(layer, ignored -> new ArrayList<>())
-			.add(key);
+		particles.onQuad(renderState, layer, particle -> nextKey(RecordPhase.WORLD, particle, PARTICLE_QUAD));
 	}
 
 	public VertexConsumer wrapParticleLayer(Object renderState, Object layer, VertexConsumer builder) {
-		Map<Object, List<SubmitKey>> layers = particleQuads.get(renderState);
-		List<SubmitKey> quads = layers == null ? null : layers.get(layer);
-		if (frame == null || quads == null) {
-			return builder;
-		}
-		return new RecordingVertexConsumer(builder, RenderSystem.getModelViewMatrixCopy(), new ParticleQuadSelector(frame, quads));
+		return particles.wrapLayer(frame, renderState, layer, builder);
 	}
 
 	private static final Object NO_OWNER = new Object();
-
-	/** Sends every group of four vertices to the record of the particle that emitted that quad. */
-	private static final class ParticleQuadSelector implements RecordingVertexConsumer.RecordSelector {
-		private final FrameGeometry frame;
-		private final List<SubmitKey> quads;
-		private int vertex;
-		private @Nullable GeometryRecord current;
-
-		private ParticleQuadSelector(FrameGeometry frame, List<SubmitKey> quads) {
-			this.frame = frame;
-			this.quads = quads;
-		}
-
-		@Override
-		public @Nullable GeometryRecord nextVertex() {
-			if (vertex % 4 == 0) {
-				current = startQuad(vertex / 4);
-			}
-			vertex++;
-			return current;
-		}
-
-		private @Nullable GeometryRecord startQuad(int quad) {
-			SubmitKey key = quad < quads.size() ? quads.get(quad) : null;
-			if (key == null) {
-				return null;
-			}
-			GeometryRecord record = frame.recordFor(key);
-			record.beginSegment(PrimitiveTopology.QUADS);
-			return record;
-		}
-	}
 }

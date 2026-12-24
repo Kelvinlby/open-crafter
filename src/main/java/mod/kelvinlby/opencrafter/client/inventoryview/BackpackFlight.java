@@ -1,6 +1,6 @@
 package mod.kelvinlby.opencrafter.client.inventoryview;
 
-import mod.kelvinlby.opencrafter.client.handview.anim.Easing;
+import mod.kelvinlby.opencrafter.core.math.Easing;
 import mod.kelvinlby.opencrafter.client.inventoryview.anim.Slide;
 import mod.kelvinlby.opencrafter.core.config.ConfigStore;
 import mod.kelvinlby.opencrafter.core.config.InventoryViewConfig;

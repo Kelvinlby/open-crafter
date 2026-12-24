@@ -1,4 +1,4 @@
-package mod.kelvinlby.opencrafter.client.vision;
+package mod.kelvinlby.opencrafter.client.vision.model;
 
 import mod.kelvinlby.opencrafter.api.frame.DType;
 import mod.kelvinlby.opencrafter.api.frame.StreamSpec;

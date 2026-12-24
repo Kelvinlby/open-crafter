@@ -20,4 +20,27 @@ public final class HandViewConfig {
 	public HandTransformConfig offHand = new HandTransformConfig();
 	public HandTransformConfig arm = new HandTransformConfig();
 	public EatingConfig eating = new EatingConfig();
+
+	public void normalize() {
+		if (swing == null) {
+			swing = new SwingConfig();
+		}
+		swing.normalize();
+		if (mainHand == null) {
+			mainHand = new HandTransformConfig();
+		}
+		mainHand.normalize();
+		if (offHand == null) {
+			offHand = new HandTransformConfig();
+		}
+		offHand.normalize();
+		if (arm == null) {
+			arm = new HandTransformConfig();
+		}
+		arm.normalize();
+		if (eating == null) {
+			eating = new EatingConfig();
+		}
+		eating.normalize();
+	}
 }

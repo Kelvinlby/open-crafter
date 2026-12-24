@@ -1,5 +1,7 @@
 package mod.kelvinlby.opencrafter.client.handview.anim;
 
+import mod.kelvinlby.opencrafter.core.math.Easing;
+
 /**
  * How far the eating/drinking pose has moved the item into the middle (0 at rest, 1 there).
  * Vanilla jumps most of the way in the first tick; the smooth curve eases in from rest.

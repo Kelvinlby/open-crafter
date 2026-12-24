@@ -149,6 +149,22 @@ public final class HandViewHooks {
 		HandPose.apply(pose, config.arm, 1);
 	}
 
+	/** Runs {@code action} with the neutral arm skin swapped in when skins are removed, then restores it. */
+	public static void withArmSkin(PlayerRenderState playerState, Runnable action) {
+		AvatarRenderState avatar = playerState.avatarRenderState;
+		PlayerSkin skin = avatar == null ? null : avatar.skin;
+		if (skin != null) {
+			avatar.skin = armSkin(skin);
+		}
+		try {
+			action.run();
+		} finally {
+			if (skin != null) {
+				avatar.skin = skin;
+			}
+		}
+	}
+
 	/** The skin a first-person arm is drawn with: the slim default one when skins are removed. */
 	public static PlayerSkin armSkin(PlayerSkin skin) {
 		HandViewConfig config = active();

@@ -3,7 +3,10 @@
 	"package": "mod.kelvinlby.opencrafter.mixin.worldblock",
 	"compatibilityLevel": "JAVA_25",
 	"client": [
-		"LevelRendererRemeshMixin"
+		"LevelRendererRemeshMixin",
+		"LevelRendererWorldBlockMixin",
+		"RenderSectionRegionMixin",
+		"SodiumLevelSliceMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

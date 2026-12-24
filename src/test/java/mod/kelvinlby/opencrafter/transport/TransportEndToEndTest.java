@@ -7,6 +7,7 @@ import mod.kelvinlby.opencrafter.api.frame.FrameSlot;
 import mod.kelvinlby.opencrafter.api.frame.StreamSpec;
 import mod.kelvinlby.opencrafter.api.handler.HandlerRegistry;
 import mod.kelvinlby.opencrafter.core.config.TransportConfig;
+import mod.kelvinlby.opencrafter.transport.msgpack.MsgPackWriter;
 import mod.kelvinlby.opencrafter.transport.server.Endpoint;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -199,5 +200,13 @@ class TransportEndToEndTest {
 	void publishWithoutConnectionsIsANoOp() {
 		assertDoesNotThrow(() -> transport.events().publish("x", Map.of("bad", new Object())));
 		assertFalse(transport.frames().hasReaders());
+	}
+
+	@Test
+	void describeIsMessagePackSafeWithStringPaths() {
+		Map<String, Object> description = transport.describe();
+		assertInstanceOf(String.class, description.get("shm"));
+		assertInstanceOf(String.class, description.get("discovery_file"));
+		assertDoesNotThrow(() -> new MsgPackWriter(128).writeValue(description));
 	}
 }

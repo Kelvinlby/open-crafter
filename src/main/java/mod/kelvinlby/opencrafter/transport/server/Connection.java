@@ -9,7 +9,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.channels.SocketChannel;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -22,7 +21,6 @@ import java.util.function.Supplier;
  */
 final class Connection {
 	private static final Logger LOGGER = LoggerFactory.getLogger("open-crafter/transport");
-	private static final int WRITE_BATCH_BYTES = 256 * 1024;
 
 	private final long id;
 	private final SocketChannel channel;
@@ -142,54 +140,12 @@ final class Connection {
 	}
 
 	private void writeLoop() {
-		ByteBuffer batch = ByteBuffer.allocateDirect(WRITE_BATCH_BYTES);
-		byte[] carried = null;
 		try {
-			while (open.get()) {
-				if (carried == null) {
-					outbox.awaitWork();
-				}
-				batch.clear();
-				carried = fillBatch(batch, carried);
-				batch.flip();
-				if (batch.hasRemaining()) {
-					writeFully(batch);
-				} else if (carried != null) {
-					writeFully(ByteBuffer.wrap(carried));
-					carried = null;
-				}
-			}
+			new BatchWriter(channel, outbox).run(open::get);
 		} catch (IOException e) {
 			logIfOpen("write", e);
 		} finally {
 			close();
-		}
-	}
-
-	/** Packs queued frames into {@code batch}; returns the first frame that did not fit. */
-	private byte[] fillBatch(ByteBuffer batch, byte[] first) {
-		byte[] next = first != null ? first : outbox.poll();
-		while (next != null) {
-			if (next.length > batch.remaining()) {
-				return next;
-			}
-			batch.put(next);
-			next = outbox.poll();
-		}
-		byte[] frame = outbox.takeLatestFrame();
-		if (frame == null) {
-			return null;
-		}
-		if (frame.length > batch.remaining()) {
-			return frame;
-		}
-		batch.put(frame);
-		return null;
-	}
-
-	private void writeFully(ByteBuffer buffer) throws IOException {
-		while (buffer.hasRemaining()) {
-			channel.write(buffer);
 		}
 	}
 

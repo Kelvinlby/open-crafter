@@ -3,10 +3,13 @@ package mod.kelvinlby.opencrafter.core.config;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -20,6 +23,7 @@ import java.util.function.Consumer;
  * {@link #copy()} and hand it back through {@link #replace}, which tells the change listeners.
  */
 public final class ConfigStore {
+	private static final Logger LOGGER = LoggerFactory.getLogger("open-crafter/config");
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
 	private final Path file;
@@ -44,6 +48,7 @@ public final class ConfigStore {
 	/** Applies a change and persists it. Saving happens on the calling thread; keep it off hot paths. */
 	public synchronized void update(Consumer<OpenCrafterConfig> change) {
 		change.accept(current);
+		current.normalize();
 		save();
 	}
 
@@ -53,11 +58,14 @@ public final class ConfigStore {
 	}
 
 	public static OpenCrafterConfig copyOf(OpenCrafterConfig config) {
-		return GSON.fromJson(GSON.toJsonTree(config), OpenCrafterConfig.class);
+		OpenCrafterConfig copy = GSON.fromJson(GSON.toJsonTree(config), OpenCrafterConfig.class);
+		copy.normalize();
+		return copy;
 	}
 
 	/** Swaps in edited settings, persists them, then calls every listener with (old, new). */
 	public void replace(OpenCrafterConfig edited) {
+		edited.normalize();
 		OpenCrafterConfig old;
 		synchronized (this) {
 			old = current;
@@ -74,14 +82,25 @@ public final class ConfigStore {
 
 	private synchronized void save() {
 		try {
-			Files.createDirectories(file.getParent());
+			Path parent = file.getParent();
+			if (parent != null) {
+				Files.createDirectories(parent);
+			}
 			Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
 			try (Writer writer = Files.newBufferedWriter(tmp)) {
 				GSON.toJson(current, writer);
 			}
-			Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			moveReplacing(tmp, file);
 		} catch (IOException e) {
 			throw new IllegalStateException("Cannot save config " + file, e);
+		}
+	}
+
+	private static void moveReplacing(Path source, Path target) throws IOException {
+		try {
+			Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		} catch (AtomicMoveNotSupportedException ignored) {
+			Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
 		}
 	}
 
@@ -91,9 +110,24 @@ public final class ConfigStore {
 		}
 		try (Reader reader = Files.newBufferedReader(file)) {
 			OpenCrafterConfig config = GSON.fromJson(reader, OpenCrafterConfig.class);
-			return config == null ? new OpenCrafterConfig() : config;
+			if (config == null) {
+				return new OpenCrafterConfig();
+			}
+			config.normalize();
+			return config;
 		} catch (IOException | JsonParseException e) {
+			backupCorrupt(file, e);
 			return new OpenCrafterConfig();
+		}
+	}
+
+	private static void backupCorrupt(Path file, Exception cause) {
+		Path backup = file.resolveSibling(file.getFileName() + ".corrupt");
+		LOGGER.warn("Could not parse config {}; preserving backup at {} and falling back to defaults", file, backup, cause);
+		try {
+			Files.copy(file, backup, StandardCopyOption.REPLACE_EXISTING);
+		} catch (IOException backupError) {
+			LOGGER.warn("Could not back up corrupt config {} to {}", file, backup, backupError);
 		}
 	}
 }

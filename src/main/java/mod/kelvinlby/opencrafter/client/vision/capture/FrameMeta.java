@@ -1,5 +1,6 @@
 package mod.kelvinlby.opencrafter.client.vision.capture;
 
+import mod.kelvinlby.opencrafter.client.vision.model.CameraMatrices;
 import org.jspecify.annotations.Nullable;
 
 import java.util.LinkedHashMap;

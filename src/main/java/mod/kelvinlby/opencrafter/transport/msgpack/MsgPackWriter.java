@@ -45,6 +45,16 @@ public final class MsgPackWriter {
 		return Arrays.copyOf(buffer, position);
 	}
 
+	/** Backing array for zero-copy sinks; only {@code [0, size())} holds the encoded bytes. */
+	public byte[] rawBuffer() {
+		return buffer;
+	}
+
+	/** Read-only view of the written bytes; valid until the next write or {@link #reset()}. */
+	public ByteBuffer asByteBuffer() {
+		return ByteBuffer.wrap(buffer, 0, position).asReadOnlyBuffer();
+	}
+
 	/** Reserves {@code count} bytes (e.g. a length prefix) and returns their offset. */
 	public int reserve(int count) {
 		ensure(count);
@@ -98,9 +108,10 @@ public final class MsgPackWriter {
 	}
 
 	public MsgPackWriter writeString(CharSequence value) {
-		int length = utf8Length(value);
+		int length = Utf8Encoder.encodedLength(value);
 		writeStringHeader(length);
-		writeUtf8(value, length);
+		ensure(length);
+		position = Utf8Encoder.encode(value, buffer, position);
 		return this;
 	}
 
@@ -302,65 +313,6 @@ public final class MsgPackWriter {
 			writeByte(BIN32);
 			writeInt32(length);
 		}
-	}
-
-	/** UTF-8 byte length; unpaired surrogates count as one byte ('?'). */
-	private static int utf8Length(CharSequence value) {
-		int length = value.length();
-		int bytes = 0;
-		for (int i = 0; i < length; i++) {
-			char c = value.charAt(i);
-			if (c < 0x80 || isSurrogate(c) && !isSurrogatePair(value, i)) {
-				bytes += 1;
-			} else if (c < 0x800) {
-				bytes += 2;
-			} else if (isSurrogatePair(value, i)) {
-				bytes += 4;
-				i++;
-			} else {
-				bytes += 3;
-			}
-		}
-		return bytes;
-	}
-
-	private void writeUtf8(CharSequence value, int byteLength) {
-		ensure(byteLength);
-		byte[] out = buffer;
-		int at = position;
-		int length = value.length();
-		for (int i = 0; i < length; i++) {
-			char c = value.charAt(i);
-			if (c < 0x80) {
-				out[at++] = (byte) c;
-			} else if (c < 0x800) {
-				out[at++] = (byte) (0xc0 | c >> 6);
-				out[at++] = (byte) (0x80 | c & 0x3f);
-			} else if (isSurrogatePair(value, i)) {
-				int codePoint = Character.toCodePoint(c, value.charAt(++i));
-				out[at++] = (byte) (0xf0 | codePoint >> 18);
-				out[at++] = (byte) (0x80 | codePoint >> 12 & 0x3f);
-				out[at++] = (byte) (0x80 | codePoint >> 6 & 0x3f);
-				out[at++] = (byte) (0x80 | codePoint & 0x3f);
-			} else if (isSurrogate(c)) {
-				out[at++] = '?';
-			} else {
-				out[at++] = (byte) (0xe0 | c >> 12);
-				out[at++] = (byte) (0x80 | c >> 6 & 0x3f);
-				out[at++] = (byte) (0x80 | c & 0x3f);
-			}
-		}
-		position = at;
-	}
-
-	private static boolean isSurrogate(char c) {
-		return Character.isSurrogate(c);
-	}
-
-	private static boolean isSurrogatePair(CharSequence value, int index) {
-		return Character.isHighSurrogate(value.charAt(index))
-			&& index + 1 < value.length()
-			&& Character.isLowSurrogate(value.charAt(index + 1));
 	}
 
 	private void writeByte(int value) {

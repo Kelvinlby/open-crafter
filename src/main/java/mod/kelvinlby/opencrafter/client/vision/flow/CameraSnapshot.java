@@ -1,6 +1,6 @@
 package mod.kelvinlby.opencrafter.client.vision.flow;
 
-import mod.kelvinlby.opencrafter.client.vision.capture.CameraMatrices;
+import mod.kelvinlby.opencrafter.client.vision.model.CameraMatrices;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Vector4f;

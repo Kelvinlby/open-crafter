@@ -1,5 +1,7 @@
 package mod.kelvinlby.opencrafter.client.handview.anim;
 
+import mod.kelvinlby.opencrafter.core.math.Easing;
+
 /**
  * A one-shot motion out and back over one swing (block placement: the morph into the placed block,
  * or a small jab). {@link #weight} is 0 at rest and 1 at the far end, easing in and out at both ends.

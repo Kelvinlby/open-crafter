@@ -45,8 +45,11 @@ public final class DebugDumpPublisher implements FramePublisher {
 		this.limit = limit;
 	}
 
-	/** Returns the dump publisher when the system property is set, otherwise {@code fallback}. */
+	/** Returns the dump publisher when in a development environment and requested, otherwise {@code fallback}. */
 	public static FramePublisher wrapIfRequested(FramePublisher fallback) {
+		if (!FabricLoader.getInstance().isDevelopmentEnvironment()) {
+			return fallback;
+		}
 		String count = System.getProperty(COUNT_PROPERTY);
 		if (count == null) {
 			return fallback;

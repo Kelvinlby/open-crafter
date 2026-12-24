@@ -1,4 +1,4 @@
-package mod.kelvinlby.opencrafter.client.vision.capture;
+package mod.kelvinlby.opencrafter.client.vision.model;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -14,7 +14,7 @@ import java.util.Map;
  * @param viewRotation   world-to-view rotation (camera position excluded)
  */
 public record CameraMatrices(float[] projection, float[] handProjection, float[] viewRotation) {
-	void putInto(Map<String, Object> camera) {
+	public void putInto(Map<String, Object> camera) {
 		camera.put("projection", list(projection));
 		camera.put("hand_projection", list(handProjection));
 		camera.put("view_rotation", list(viewRotation));

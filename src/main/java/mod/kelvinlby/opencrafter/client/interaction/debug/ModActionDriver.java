@@ -2,6 +2,7 @@ package mod.kelvinlby.opencrafter.client.interaction.debug;
 
 import mod.kelvinlby.opencrafter.OpenCrafter;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.player.LocalPlayer;
@@ -35,6 +36,9 @@ public final class ModActionDriver {
 	}
 
 	public static void installIfRequested() {
+		if (!FabricLoader.getInstance().isDevelopmentEnvironment()) {
+			return;
+		}
 		int period = Integer.getInteger("opencrafter.interaction.debugModActions", 0);
 		if (period > 0) {
 			String[] cycle = System.getProperty("opencrafter.interaction.debugModSteps", DEFAULT_STEPS).split(",");

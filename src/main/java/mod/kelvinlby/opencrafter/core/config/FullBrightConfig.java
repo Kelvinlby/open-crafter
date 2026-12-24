@@ -29,4 +29,19 @@ public final class FullBrightConfig {
 	public LightType lightType = LightType.BLOCK;
 	/** The light level Luminance raises it to. */
 	public int minimumLightLevel = 8;
+
+	void normalize() {
+		if (overworldMode == null) {
+			overworldMode = BrightnessMode.GAMMA;
+		}
+		if (netherMode == null) {
+			netherMode = BrightnessMode.GAMMA;
+		}
+		if (endMode == null) {
+			endMode = BrightnessMode.GAMMA;
+		}
+		if (lightType == null) {
+			lightType = LightType.BLOCK;
+		}
+	}
 }

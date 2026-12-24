@@ -1,6 +1,6 @@
 package mod.kelvinlby.opencrafter.client.contact.shrink;
 
-import mod.kelvinlby.opencrafter.client.contact.EffectClock;
+import mod.kelvinlby.opencrafter.client.contact.anim.EffectClock;
 import mod.kelvinlby.opencrafter.client.worldblock.TempBlocks;
 import mod.kelvinlby.opencrafter.client.interaction.event.BlockChange;
 import mod.kelvinlby.opencrafter.client.interaction.event.InteractionEvent;

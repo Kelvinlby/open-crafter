@@ -34,4 +34,16 @@ public final class SwingConfig {
 	public int swingTicks = VANILLA_SWING_TICKS;
 	public LeftClickAnimation leftClick = LeftClickAnimation.VANILLA;
 	public RightClickAnimation rightClick = RightClickAnimation.VANILLA;
+
+	void normalize() {
+		if (swingHand == null) {
+			swingHand = SwingHand.VANILLA;
+		}
+		if (leftClick == null) {
+			leftClick = LeftClickAnimation.VANILLA;
+		}
+		if (rightClick == null) {
+			rightClick = RightClickAnimation.VANILLA;
+		}
+	}
 }

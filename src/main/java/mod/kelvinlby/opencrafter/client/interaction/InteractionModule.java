@@ -12,6 +12,7 @@ import mod.kelvinlby.opencrafter.core.config.ConfigStore;
 import mod.kelvinlby.opencrafter.core.config.InteractionConfig;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.util.Mth;
 
 /**
@@ -29,7 +30,9 @@ public final class InteractionModule implements ModModule {
 		installSensor(context, clock);
 		ClientTickEvents.END_CLIENT_TICK.register(client -> outcomes.tick());
 		ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> capture.reset());
-		ModActionDriver.installIfRequested();
+		if (FabricLoader.getInstance().isDevelopmentEnvironment()) {
+			ModActionDriver.installIfRequested();
+		}
 	}
 
 	private static void installSensor(ModContext context, FrameClock clock) {

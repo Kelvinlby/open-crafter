@@ -43,4 +43,19 @@ public final class TransportConfig {
 			&& Objects.equals(sharedMemoryPath, other.sharedMemoryPath)
 			&& ringSlots == other.ringSlots;
 	}
+
+	void normalize() {
+		if (listen == null) {
+			listen = Listen.AUTO;
+		}
+		if (socketPath == null) {
+			socketPath = "";
+		}
+		if (token == null) {
+			token = "";
+		}
+		if (sharedMemoryPath == null) {
+			sharedMemoryPath = "";
+		}
+	}
 }

@@ -9,35 +9,60 @@ import mod.kelvinlby.opencrafter.client.vision.debug.DebugScenario;
 import mod.kelvinlby.opencrafter.client.vision.debug.GroundTruthAnnotator;
 import mod.kelvinlby.opencrafter.client.vision.flow.FlowRenderer;
 import mod.kelvinlby.opencrafter.client.vision.gpu.VisionPipelines;
+import mod.kelvinlby.opencrafter.client.vision.model.VisionSettings;
+import mod.kelvinlby.opencrafter.client.vision.model.VisionStats;
+import mod.kelvinlby.opencrafter.client.vision.model.VisionStream;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.loader.api.FabricLoader;
+import org.jspecify.annotations.Nullable;
 
 import java.util.Arrays;
 
 /** Vision sensor: RGB, ground-truth optical flow, scene flow and depth of the final presented frame. */
-public final class VisionModule implements ModModule {
-	private VisionControl control;
+public final class VisionModule implements ModModule, AutoCloseable {
+	private @Nullable VisionControl control;
+	private @Nullable VisionCapture capture;
+	private @Nullable FlowRenderer flow;
 
 	@Override
 	public void install(ModContext context) {
 		VisionPipelines.bootstrap();
+		boolean devEnv = FabricLoader.getInstance().isDevelopmentEnvironment();
 		VisionSettings settings = new VisionSettings(context.config());
 		VisionStats stats = new VisionStats();
-		FramePublisher publisher = DebugDumpPublisher.wrapIfRequested(context.frames());
-		FlowRenderer flow = new FlowRenderer(VisionHooks.recorder());
-		VisionCapture capture = new VisionCapture(settings, publisher, stats, flow, context.annotators());
+		FramePublisher publisher = devEnv ? DebugDumpPublisher.wrapIfRequested(context.frames()) : context.frames();
+		flow = new FlowRenderer(VisionHooks.recorder());
+		capture = new VisionCapture(settings, publisher, stats, flow, context.annotators());
 		VisionHooks.install(capture, flow);
 		ClientTickEvents.END_CLIENT_TICK.register(client -> capture.onClientTick());
 		context.config().onReplace((old, edited) -> settings.useRate(edited.vision.rateMode, edited.vision.fixedHz));
 		control = new VisionControl(settings, stats, publisher);
 		applyStartupStreams(control);
 		new VisionOps(control).register(context.handlers());
-		DebugScenario.installIfRequested();
-		GroundTruthAnnotator.registerIfRequested(context.annotators());
+		if (devEnv) {
+			DebugScenario.installIfRequested();
+			GroundTruthAnnotator.registerIfRequested(context.annotators());
+		}
 	}
 
 	/** The control surface, for the settings screen; available after {@link #install}. */
 	public VisionControl control() {
 		return control;
+	}
+
+	@Override
+	public void close() {
+		VisionHooks.uninstall();
+		VisionCapture currentCapture = capture;
+		capture = null;
+		if (currentCapture != null) {
+			currentCapture.close();
+		}
+		FlowRenderer currentFlow = flow;
+		flow = null;
+		if (currentFlow != null) {
+			currentFlow.close();
+		}
 	}
 
 	/** {@code -Dopencrafter.vision.streams=rgb,optical_flow,...} sets the streams before any backend connects (testing aid). */
