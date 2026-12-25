@@ -1349,8 +1349,8 @@ final class WorldStateTracker {
 
 		// Inventory journal prefix: all S2C records before the first C2S inventory interaction run pre-load!
 		int firstC2SInv = firstC2SIndex(inventoryJournal);
-		for (int i = 0; i < firstC2SInv; i++) {
-			emitPlayS2C(out, preLoadTime, inventoryJournal.get(i));
+		for (Rec r : compactS2CInventoryRun(inventoryJournal, 0, firstC2SInv)) {
+			emitPlayS2C(out, preLoadTime, r);
 		}
 
 		// Local player exact position & rotation right before PlayerLoaded
@@ -1370,17 +1370,28 @@ final class WorldStateTracker {
 		long s2cStepMicros = ceilMultiple(Math.max(tickMicros, pingMicros + tickMicros), tickMicros);
 
 		if (firstC2SInv < inventoryJournal.size()) {
-			for (int i = firstC2SInv; i < inventoryJournal.size(); i++) {
+			int i = firstC2SInv;
+			while (i < inventoryJournal.size()) {
 				Rec r = inventoryJournal.get(i);
 				if (r.c2s()) {
 					out.add(Rec.packet(true, Phase.PLAY, tCursor, r.data()));
 					out.add(Rec.packet(true, Phase.PLAY, tCursor, WireWriter.c2sClientTickEnd()));
 					tCursor += tickMicros;
+					i++;
 				} else {
-					out.add(Rec.packet(false, Phase.PLAY, tCursor, r.data()));
+					int runEnd = i + 1;
+					while (runEnd < inventoryJournal.size() && !inventoryJournal.get(runEnd).c2s()) {
+						runEnd++;
+					}
+					for (Rec s2cRec : compactS2CInventoryRun(inventoryJournal, i, runEnd)) {
+						out.add(Rec.packet(false, Phase.PLAY, tCursor, s2cRec.data()));
+					}
 					lastPostLoadS2C = tCursor;
-					// Ensure subsequent C2S clicks run only after this S2C packet has been delivered (+ping).
-					tCursor += s2cStepMicros;
+					// Only need one ping+tick step after an entire S2C burst before any subsequent C2S click.
+					if (runEnd < inventoryJournal.size()) {
+						tCursor += s2cStepMicros;
+					}
+					i = runEnd;
 				}
 			}
 			if (openPlayerInvClicksSinceClose > 0) {
@@ -1623,6 +1634,61 @@ final class WorldStateTracker {
 			}
 		}
 		return list.size();
+	}
+
+	/**
+	 * Compacts a contiguous S2C inventory run by keeping only the latest overwrite for each
+	 * {@code ContainerSetSlot(cid, slot)}, {@code SetPlayerInventory(slot)}, and {@code SetCursorItem}
+	 * between barrier packets (open/close/full-content). Prevents multi-hour recordings with thousands
+	 * of repeated slot updates from bloating snapshot prefixes or synthetic seek duration.
+	 */
+	private static List<Rec> compactS2CInventoryRun(List<Rec> journal, int start, int end) throws CutException {
+		if (end - start <= 1) {
+			return end > start ? List.of(journal.get(start)) : List.of();
+		}
+		boolean[] keep = new boolean[end - start];
+		LinkedHashMap<Long, Integer> lastSlotIdx = new LinkedHashMap<>();
+		int lastCursorIdx = -1;
+		for (int i = start; i < end; i++) {
+			Rec rec = journal.get(i);
+			int rel = i - start;
+			keep[rel] = true;
+			WireReader r = new WireReader(rec.data());
+			int pid = r.readVarInt();
+			if (pid == Protocol777.S2C_CONTAINER_SET_SLOT) {
+				int cid = r.readVarInt();
+				r.readVarInt(); // stateId
+				int slot = r.readShort();
+				long key = (1L << 60) | (((long) cid & 0xFFFFFFFL) << 16) | (slot & 0xFFFFL);
+				Integer prev = lastSlotIdx.put(key, rel);
+				if (prev != null) {
+					keep[prev] = false;
+				}
+			} else if (pid == Protocol777.S2C_SET_PLAYER_INVENTORY) {
+				int slot = r.readVarInt();
+				long key = (2L << 60) | (slot & 0xFFFFFFFFL);
+				Integer prev = lastSlotIdx.put(key, rel);
+				if (prev != null) {
+					keep[prev] = false;
+				}
+			} else if (pid == Protocol777.S2C_SET_CURSOR_ITEM) {
+				if (lastCursorIdx >= 0) {
+					keep[lastCursorIdx] = false;
+				}
+				lastCursorIdx = rel;
+			} else {
+				// Open/close/full-content/data/merchant barrier: flush dedup windows cleanly.
+				lastSlotIdx.clear();
+				lastCursorIdx = -1;
+			}
+		}
+		List<Rec> out = new ArrayList<>(end - start);
+		for (int i = 0; i < keep.length; i++) {
+			if (keep[i]) {
+				out.add(journal.get(start + i));
+			}
+		}
+		return out;
 	}
 
 	private static long ceilMultiple(long value, long unit) {
