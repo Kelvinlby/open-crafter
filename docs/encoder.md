@@ -181,6 +181,56 @@ Any key omitted keeps its default (note `requireSecondAlignedClips` defaults to 
 }
 ```
 
+### Cutting non-clip sections (In-place disk saving)
+
+After selecting clips with `filterRecordings` (and optionally labeling them with `labelRecordings`),
+you can reclaim non-clip disk space in place by splitting each source recording into standalone,
+self-contained clip `.mcrec` files:
+
+```bash
+./gradlew cutRecordings -Pclips=/mnt/Dataset/AnarchyMC/filtered/clips.jsonl \
+  -Ppackets=/mnt/Dataset/AnarchyMC/packets \
+  [-Plabels=/mnt/Dataset/AnarchyMC/filtered/labels/labels.jsonl.gz] \
+  [-Pworkers=4] [-Pconfig=cut.json] [-PviaCache=...]
+```
+
+Because Minecraft packet recordings are stateful, `CutMain` tracks the full protocol 777 client
+state across non-clip sections without launching a Minecraft client:
+
+- **Dead-state elimination & coalescing**: drops chunks unloaded (`ForgetLevelChunk`), overwritten,
+  or wiped by `Respawn`/`Login` before the clip; drops entities removed before the clip; coalesces
+  surviving entity positions/rotations/velocities using Minecraft 26.3's exact `VecDeltaCodec` and
+  `PositionMoveRotation` math; collapses transient traffic (particles, sounds, chat, animations,
+  tab-list spam); preserves player inventory/container journals and chunk-cache ordering.
+- **TPS-based timemarks**: tracks server TPS (`ClientboundTickingStatePacket`, defaulting to
+  `defaultTps = 20.0`), crafts synthetic prefix/sync ticks on the exact `1 / TPS` cadence, ages
+  tick-based state (`UpdateMobEffect`, `Cooldown`, `SetTime`, world border lerp) by elapsed ticks,
+  and shifts each clip's verbatim `[start - preroll, end + postroll)` window by a constant offset
+  so relative packet timing and second/tick alignment are preserved.
+- **In-place atomic safety & fail-fast**: writes all split clips for a recording to staged files,
+  reads every written clip back to verify CRC32 blocks, trailer, monotonic timestamps, `Login`,
+  `PlayerLoaded`, terrain, and balanced bundles, atomically moves them into place, and **only then**
+  deletes the original source recording. Any unknown packet ID, malformed payload, packet gap,
+  unbalanced bundle, corrupt tail, or verification failure raises `CutException` immediately and
+  leaves the original recording untouched (and skips zero-clip pruning if any recording failed).
+  `clips.jsonl` (and `labels.jsonl.gz` if passed) are rewritten atomically in place, and
+  `cut-summary.json` is written beside `clips.jsonl`.
+
+#### `CutConfig` reference (`-Pconfig=cut.json` / `opencrafter.replay.CutConfig`)
+
+Any key omitted keeps its default:
+
+```json
+{
+  "prerollSeconds": 2.0,
+  "postrollSeconds": 2.0,
+  "defaultTps": 20.0,
+  "verifyOutput": true,
+  "pruneZeroClipRecordings": true,
+  "via": { "enabled": true, "maxFailureShare": 0.001, "minFailureAllowance": 10, "cacheDir": null }
+}
+```
+
 ## Running it
 
 ```bash
@@ -419,14 +469,15 @@ run (invoking the encoder JVM classpath from `worker-launch.json`):
 
 ```python
 from opencrafter.replay import (
-    EncodeConfig, EncodeOptions, LabelConfig, QualityConfig,
-    encode_recordings, filter_recordings, label_recordings,
+    CutConfig, EncodeConfig, EncodeOptions, LabelConfig, QualityConfig,
+    cut_recordings, encode_recordings, filter_recordings, label_recordings,
     list_render_devices, translate_recordings,
 )
 
 devices = list_render_devices()
 clips_jsonl = filter_recordings("/data/packets", "/data/filtered", config=QualityConfig(min_clip_seconds=10))
 labels_gz = label_recordings(clips_jsonl, "/data/labels", config=LabelConfig())
+cut_summary = cut_recordings(clips_jsonl, packets_dir="/data/packets", labels_path=labels_gz, config=CutConfig())
 translated = translate_recordings("/data/packets", "/data/native")  # optional standalone ViaVersion step
 encode_recordings(
     clips_jsonl, "/data/episodes",
@@ -442,6 +493,7 @@ Unified CLI (`opencrafter` console script or `python -m opencrafter`):
 opencrafter devices [--json]
 opencrafter filter <input_dir> <output_dir> [--cache DIR] [--workers N] [--config quality.json]
 opencrafter label <clips.jsonl> <output_dir> [--config label.json] [--via-cache DIR]
+opencrafter cut <clips.jsonl> [--packets DIR] [--labels labels.jsonl.gz] [--workers N] [--config cut.json] [--via-cache DIR]
 opencrafter encode <inputs...> -o <output_dir> [--config encode.json] [--profile DIR] [--workers N] [--gpu ...] [--backend ...] [--display ...] [--retries N] [--stall-minutes N] [--force] [--reserve-gb N]
 opencrafter flowviz <episode_dir> <output.mp4> [--step 24] [--alpha 0.5]
 ```

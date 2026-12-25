@@ -53,6 +53,7 @@ directories with `Episode` or `EncodedDataset`:
 ```python
 from opencrafter import EncodedDataset, Episode
 from opencrafter.replay import (
+    CutConfig,
     DepthStreamConfig,
     EncodeConfig,
     EncodeOptions,
@@ -61,6 +62,7 @@ from opencrafter.replay import (
     QualityConfig,
     RgbCodecConfig,
     ViaConfig,
+    cut_recordings,
     encode_recordings,
     filter_recordings,
     label_recordings,
@@ -72,9 +74,10 @@ from opencrafter.replay import (
 devices = list_render_devices()
 translated = translate_recordings("/data/raw_1_21", "/data/translated", via=ViaConfig(enabled=True))
 
-# Filter, label, and encode recordings to disk
+# Filter, label, cut non-clip sections in place for disk saving, and encode recordings to disk
 clips_jsonl = filter_recordings("/data/raw", "/data/filtered", config=QualityConfig(min_clip_seconds=10))
 labels_gz = label_recordings(clips_jsonl, "/data/labels", config=LabelConfig())
+cut_summary = cut_recordings(clips_jsonl, packets_dir="/data/raw", labels_path=labels_gz, config=CutConfig())
 encode_recordings(
     clips_jsonl,
     "/data/episodes",

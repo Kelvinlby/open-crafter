@@ -222,6 +222,31 @@ tasks.register<JavaExec>("labelRecordings") {
 	}
 }
 
+tasks.register<JavaExec>("cutRecordings") {
+	description = "Splits recordings in place into standalone TPS-aligned clip .mcrec files to reclaim non-clip disk space."
+	group = "encoder"
+	classpath = encoder.runtimeClasspath
+	mainClass = "mod.kelvinlby.opencrafter.encoder.cut.CutMain"
+	val runDir = layout.buildDirectory.dir("encoder").get().asFile
+	workingDir = runDir
+	maxHeapSize = "4g"
+	doFirst { runDir.mkdirs() }
+	fun path(name: String) = providers.gradleProperty(name).orNull?.let { file(it).absolutePath }
+	val clips = path("clips") ?: path("input")
+	if (clips != null) {
+		args(listOfNotNull(
+			"--clips", clips,
+			path("packets")?.let { "--packets=$it" },
+			path("labels")?.let { "--labels=$it" },
+			"--workers", providers.gradleProperty("workers").getOrElse("2"),
+			path("config")?.let { "--config=$it" },
+			path("viaCache")?.let { "--via-cache=$it" }
+		))
+	} else {
+		doFirst { throw GradleException("Give -Pclips=<clips.jsonl> [-Ppackets=<packets dir>] [-Plabels=<labels.jsonl.gz>]") }
+	}
+}
+
 val encoderTests = tasks.register<Test>("encoderTest") {
 	description = "Tests of the recording encoder (not part of the mod)."
 	group = "verification"

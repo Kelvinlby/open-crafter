@@ -17,12 +17,13 @@ from pathlib import Path
 from typing import Any, Iterator, Sequence
 
 from .clips import base_recording_name
-from .config import EncodeConfig, EncodeOptions, LabelConfig, QualityConfig, ViaConfig
+from .config import CutConfig, EncodeConfig, EncodeOptions, LabelConfig, QualityConfig, ViaConfig
 
 _PREP_MAIN = "mod.kelvinlby.opencrafter.encoder.pipeline.StreamPrepMain"
 _ENCODE_MAIN = "mod.kelvinlby.opencrafter.encoder.pipeline.EncodeMain"
 _QUALITY_MAIN = "mod.kelvinlby.opencrafter.encoder.quality.QualityMain"
 _LABEL_MAIN = "mod.kelvinlby.opencrafter.encoder.quality.LabelMain"
+_CUT_MAIN = "mod.kelvinlby.opencrafter.encoder.cut.CutMain"
 _DEFAULT_RUNTIME_MC_VERSION = "26.3"
 _CLASSPATH_ARGFILE_THRESHOLD = 8192
 
@@ -458,6 +459,42 @@ class JavaRuntime:
                 args.extend(["--via-cache", str(via_cache.expanduser().resolve())])
             self._run_java(_LABEL_MAIN, args, max_heap="4g", cwd=tmp_path)
         return output_dir.expanduser() / "labels.jsonl.gz"
+
+    def cut_recordings(
+        self,
+        clips_jsonl: Path,
+        *,
+        packets_dir: Path | None = None,
+        labels_path: Path | None = None,
+        workers: int = 2,
+        config: CutConfig | None = None,
+        via_cache: Path | None = None,
+    ) -> dict[str, Any]:
+        """Invokes ``CutMain`` to split recordings in place into standalone TPS-aligned clip files."""
+        clips_resolved = clips_jsonl.expanduser().resolve()
+        with tempfile.TemporaryDirectory(prefix="opencrafter-cut-") as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            args = [
+                "--clips",
+                str(clips_resolved),
+                "--workers",
+                str(max(1, workers)),
+            ]
+            if packets_dir is not None:
+                args.extend(["--packets", str(packets_dir.expanduser().resolve())])
+            if labels_path is not None:
+                args.extend(["--labels", str(labels_path.expanduser().resolve())])
+            if config is not None:
+                cfg_file = tmp_path / "cut.json"
+                cfg_file.write_text(config.to_json(), encoding="utf-8")
+                args.extend(["--config", str(cfg_file)])
+            if via_cache is not None:
+                args.extend(["--via-cache", str(via_cache.expanduser().resolve())])
+            self._run_java(_CUT_MAIN, args, max_heap="4g", cwd=tmp_path)
+        summary_file = clips_resolved.parent / "cut-summary.json"
+        if summary_file.is_file():
+            return json.loads(summary_file.read_text(encoding="utf-8"))
+        return {}
 
     def encode_recordings(
         self,

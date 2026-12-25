@@ -28,21 +28,22 @@ class EncoderArchitectureTest {
 	private static final String BASE_PKG = "mod.kelvinlby.opencrafter.encoder";
 	private static final Pattern IMPORT_PATTERN = Pattern.compile("^\\s*import\\s+(?:static\\s+)?([\\w.]+)\\s*;", Pattern.MULTILINE);
 
-	private static final Map<String, Set<String>> ALLOWED_DEPS = Map.of(
-		"root", Set.of("root"),
-		"format", Set.of("root", "format"),
-		"config", Set.of("root", "format", "config"),
-		"translate", Set.of("root", "format", "config", "translate"),
-		"quality", Set.of("root", "format", "config", "translate", "quality"),
-		"output", Set.of("root", "format", "config", "output"),
-		"preprocess", Set.of("root", "format", "config", "preprocess"),
-		"client", Set.of("root", "format", "config", "output", "preprocess", "mixin", "client"),
-		"mixin", Set.of("root", "client", "mixin"),
-		"pipeline", Set.of("root", "format", "config", "translate", "quality", "pipeline")
+	private static final Map<String, Set<String>> ALLOWED_DEPS = Map.ofEntries(
+		Map.entry("root", Set.of("root")),
+		Map.entry("format", Set.of("root", "format")),
+		Map.entry("config", Set.of("root", "format", "config")),
+		Map.entry("translate", Set.of("root", "format", "config", "translate")),
+		Map.entry("quality", Set.of("root", "format", "config", "translate", "quality")),
+		Map.entry("cut", Set.of("root", "format", "config", "translate", "cut")),
+		Map.entry("output", Set.of("root", "format", "config", "output")),
+		Map.entry("preprocess", Set.of("root", "format", "config", "preprocess")),
+		Map.entry("client", Set.of("root", "format", "config", "output", "preprocess", "mixin", "client")),
+		Map.entry("mixin", Set.of("root", "client", "mixin")),
+		Map.entry("pipeline", Set.of("root", "format", "config", "translate", "quality", "pipeline"))
 	);
 
 	private static final Set<String> NO_MINECRAFT_LAYERS = Set.of(
-		"root", "format", "config", "translate", "quality", "output", "pipeline"
+		"root", "format", "config", "translate", "quality", "cut", "output", "pipeline"
 	);
 
 	@Test

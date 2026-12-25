@@ -131,7 +131,7 @@ wins), and Open Crafter only renews or removes the Night Vision effect it added 
 - [Python package](python/README.md): live client, offline encoder commander, episodes, and ML dataloaders
 - Ops: [core](docs/ops/core.md) · [vision](docs/ops/vision.md) · [status](docs/ops/status.md) · [input](docs/ops/input.md) · [inventory](docs/ops/inventory.md) · [interaction events](docs/ops/interaction.md)
 - Visuals: [gaze](docs/ops/gaze.md) · [contact effects](docs/ops/contact-effects.md)
-- [Recording encoder](docs/encoder.md): headless packet-recording encoding engine (`opencrafter.replay` / `opencrafter encode` / `./gradlew encode`), configurable quality filter, gameplay labeler, and on-the-fly streaming dataloaders
+- [Recording encoder](docs/encoder.md): headless packet-recording encoding engine (`opencrafter.replay` / `opencrafter encode` / `./gradlew encode`), configurable quality filter, gameplay labeler, in-place clip cutter (`opencrafter cut` / `./gradlew cutRecordings`), and on-the-fly streaming dataloaders
 
 ## Build
 

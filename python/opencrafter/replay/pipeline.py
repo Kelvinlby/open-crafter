@@ -17,6 +17,7 @@ from .clips import (
     write_clips_jsonl,
 )
 from .config import (
+    CutConfig,
     EncodeConfig,
     EncodeOptions,
     FilterConfig,
@@ -31,6 +32,7 @@ from .runtime import JavaRuntime, LaunchSpec, resolve_launch_spec, translation_c
 _MICROS_PER_SECOND = 1_000_000
 
 __all__ = [
+    "cut_recordings",
     "encode_recordings",
     "filter_recordings",
     "label_recordings",
@@ -80,6 +82,37 @@ def label_recordings(
     return runtime.label_recordings(
         Path(clips_jsonl),
         Path(output_dir),
+        config=resolved_cfg,
+        via_cache=Path(via_cache) if via_cache is not None else None,
+    )
+
+
+def cut_recordings(
+    clips_jsonl: str | Path,
+    *,
+    packets_dir: str | Path | None = None,
+    labels_path: str | Path | None = None,
+    workers: int = 2,
+    config: CutConfig | Mapping[str, Any] | str | Path | None = None,
+    via_cache: str | Path | None = None,
+    launch_spec: str | Path | LaunchSpec | None = None,
+    project_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Splits recordings in place into standalone TPS-aligned clip ``.mcrec`` files to reclaim disk space.
+
+    Updates ``clips_jsonl`` (and ``labels_path`` if given) atomically in place and returns the
+    parsed ``cut-summary.json`` report. Fails fast without modifying any source recording whose
+    packets are unknown, corrupt, or unverifiable.
+    """
+    runtime = JavaRuntime(resolve_launch_spec(launch_spec, project_dir))
+    resolved_cfg: CutConfig | None = None
+    if config is not None:
+        resolved_cfg = CutConfig.from_json(config) if isinstance(config, (str, Path)) else CutConfig.from_mapping(config)
+    return runtime.cut_recordings(
+        Path(clips_jsonl),
+        packets_dir=Path(packets_dir) if packets_dir is not None else None,
+        labels_path=Path(labels_path) if labels_path is not None else None,
+        workers=workers,
         config=resolved_cfg,
         via_cache=Path(via_cache) if via_cache is not None else None,
     )

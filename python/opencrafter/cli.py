@@ -12,7 +12,7 @@ from .discovery import discover, discovery_dirs
 
 __all__ = ["build_parser", "main"]
 
-_SUBCOMMANDS = frozenset({"games", "devices", "filter", "label", "encode", "flowviz"})
+_SUBCOMMANDS = frozenset({"games", "devices", "filter", "label", "cut", "encode", "flowviz"})
 
 
 def _add_runtime_args(parser: argparse.ArgumentParser) -> None:
@@ -49,6 +49,15 @@ def build_parser(*, prog: str = "opencrafter") -> argparse.ArgumentParser:
     p_label.add_argument("--config", default=None, help="path to label config JSON")
     p_label.add_argument("--via-cache", default=None, help="ViaVersion translation cache directory")
     _add_runtime_args(p_label)
+
+    p_cut = sub.add_parser("cut", help="split recordings in place into standalone TPS-aligned clip files (CutMain)")
+    p_cut.add_argument("clips", help="path to clips.jsonl manifest (updated atomically in place)")
+    p_cut.add_argument("--packets", default=None, help="packets root directory (also prunes zero-clip recordings)")
+    p_cut.add_argument("--labels", default=None, help="optional labels.jsonl.gz to remap in place")
+    p_cut.add_argument("--workers", type=int, default=2, help="parallel cutting workers (default 2)")
+    p_cut.add_argument("--config", default=None, help="path to cut config JSON")
+    p_cut.add_argument("--via-cache", default=None, help="ViaVersion translation cache directory")
+    _add_runtime_args(p_cut)
 
     p_encode = sub.add_parser("encode", help="encode recordings into episode folders (EncodeMain)")
     p_encode.add_argument("inputs", nargs="+", help="recording files, directories, or clips.jsonl manifests")
@@ -133,6 +142,23 @@ def _cmd_label(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_cut(args: argparse.Namespace) -> int:
+    from .replay import cut_recordings
+
+    summary = cut_recordings(
+        args.clips,
+        packets_dir=args.packets,
+        labels_path=args.labels,
+        workers=args.workers,
+        config=args.config,
+        via_cache=args.via_cache,
+        launch_spec=args.launch_spec,
+        project_dir=args.project_dir,
+    )
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
 def _cmd_encode(args: argparse.Namespace) -> int:
     from .replay import EncodeOptions, encode_recordings
     from .replay.config import coerce_encode_config
@@ -203,6 +229,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "opencrafter", defaul
         return _cmd_filter(args)
     if args.command == "label":
         return _cmd_label(args)
+    if args.command == "cut":
+        return _cmd_cut(args)
     if args.command == "encode":
         return _cmd_encode(args)
     if args.command == "flowviz":

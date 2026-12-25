@@ -48,6 +48,7 @@ from .config import (
     VALID_FLOAT_PRECISIONS,
     VALID_LABELS,
     VALID_STREAMS,
+    CutConfig,
     DepthStreamConfig,
     EncodeConfig,
     EncodeOptions,
@@ -63,6 +64,7 @@ from .config import (
 from .dataset import PacketDataset
 from .models import FrameWindow, RenderDevice, RenderedFrame
 from .pipeline import (
+    cut_recordings,
     encode_recordings,
     filter_recordings,
     label_recordings,
@@ -94,6 +96,7 @@ def __getattr__(name: str) -> Any:
 __all__ = [
     "Clip",
     "ClipLabels",
+    "CutConfig",
     "DepthStreamConfig",
     "EncodeConfig",
     "EncodeOptions",
@@ -126,6 +129,7 @@ __all__ = [
     "apply_clip_filters",
     "attach_labels",
     "collate_numpy",
+    "cut_recordings",
     "encode_recordings",
     "filter_recordings",
     "iter_batches",

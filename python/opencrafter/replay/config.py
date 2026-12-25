@@ -349,6 +349,62 @@ class QualityConfig:
 
 
 @dataclass(frozen=True)
+class CutConfig:
+    """In-place clip cutter settings for ``CutMain --config <file>``."""
+
+    preroll_seconds: float = 2.0
+    postroll_seconds: float = 2.0
+    default_tps: float = 20.0
+    verify_output: bool = True
+    prune_zero_clip_recordings: bool = True
+    via: ViaConfig = field(default_factory=ViaConfig)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.via, ViaConfig):
+            object.__setattr__(self, "via", ViaConfig.from_mapping(self.via))
+        if not math.isfinite(self.preroll_seconds) or not (0.0 <= self.preroll_seconds <= 300.0):
+            raise ValueError(f"preroll_seconds must be in [0, 300], got {self.preroll_seconds}")
+        if not math.isfinite(self.postroll_seconds) or not (0.0 <= self.postroll_seconds <= 300.0):
+            raise ValueError(f"postroll_seconds must be in [0, 300], got {self.postroll_seconds}")
+        if not math.isfinite(self.default_tps) or not (0.0 < self.default_tps <= 1000.0):
+            raise ValueError(f"default_tps must be in (0, 1000], got {self.default_tps}")
+
+    def to_java_dict(self) -> dict[str, Any]:
+        return {
+            "prerollSeconds": float(self.preroll_seconds),
+            "postrollSeconds": float(self.postroll_seconds),
+            "defaultTps": float(self.default_tps),
+            "verifyOutput": bool(self.verify_output),
+            "pruneZeroClipRecordings": bool(self.prune_zero_clip_recordings),
+            "via": self.via.to_java_dict(),
+        }
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_java_dict(), indent=2)
+
+    @classmethod
+    def from_mapping(cls, data: Mapping[str, Any] | CutConfig | None) -> CutConfig:
+        if data is None:
+            return cls()
+        if isinstance(data, cls):
+            return data
+        return cls(
+            preroll_seconds=float(_pick(data, "preroll_seconds", "prerollSeconds", 2.0)),
+            postroll_seconds=float(_pick(data, "postroll_seconds", "postrollSeconds", 2.0)),
+            default_tps=float(_pick(data, "default_tps", "defaultTps", 20.0)),
+            verify_output=bool(_pick(data, "verify_output", "verifyOutput", True)),
+            prune_zero_clip_recordings=bool(_pick(data, "prune_zero_clip_recordings", "pruneZeroClipRecordings", True)),
+            via=ViaConfig.from_mapping(_pick(data, "via", "via", None)),
+        )
+
+    @classmethod
+    def from_json(cls, source: str | Path | Mapping[str, Any]) -> CutConfig:
+        if isinstance(source, Mapping):
+            return cls.from_mapping(source)
+        return cls.from_mapping(json.loads(Path(source).read_text(encoding="utf-8")))
+
+
+@dataclass(frozen=True)
 class LabelConfig:
     """Heuristic gameplay labeler settings for ``LabelMain --config <file>``."""
 
