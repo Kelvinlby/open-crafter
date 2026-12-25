@@ -433,6 +433,32 @@ class ClipCutterTest {
 		assertEquals(241, effectDuration, "Effect duration must compensate for both ping and pre-clip ticks");
 	}
 
+	@Test
+	void preservesClipEndClockWhenFormatV2EndsWithTrailingRawRecords(@TempDir Path tempDir) throws IOException {
+		List<Rec> recs = buildSimpleRecording(1, 29 * SEC + 950_000L);
+		// Simulate format-v2 recording whose final record at 30.0s is a skipped FLAG_RAW C2S frame
+		recs.add(new Rec(McrecFormat.FLAG_C2S | (Phase.PLAY.ordinal() << McrecFormat.PHASE_SHIFT) | McrecFormat.FLAG_RAW,
+			30 * SEC, new byte[]{0x01, 0x02}));
+
+		Path src = tempDir.resolve("trailing_raw.mcrec");
+		writeRecording(src, "conn-raw-eof", "rec-raw-eof", 0, recs);
+
+		ClipCutter.RecordingCutResult res = ClipCutter.cutRecordingInPlace(
+			src, List.of(new RecordingClip(src.toString(), "conn-raw-eof", 20 * SEC, 30 * SEC)),
+			new CutConfig(), tempDir);
+		ClipCutter.CutClipResult clip = res.clips().getFirst();
+
+		long lastTime = -1;
+		try (RecordingReader r = Recording.open(clip.outputFile()).reader()) {
+			Rec rec;
+			while ((rec = r.next()) != null) {
+				lastTime = rec.timeMicros();
+			}
+		}
+		assertTrue(lastTime >= clip.newClip().endMicros(),
+			"Cut clip stream must reach endMicros even when original ended on a skipped FLAG_RAW frame");
+	}
+
 	// ---- Helpers ---------------------------------------------------------------------------------
 
 	private static List<Rec> buildSimpleRecording(int playerId, long durationMicros) {

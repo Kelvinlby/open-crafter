@@ -538,7 +538,11 @@ public final class ClipCutter {
 			throw new CutException("Verification failed: PlayerLoaded (" + loadedMicros
 				+ ") is after clip start (" + result.newClip().startMicros() + ") in " + clipFile);
 		}
-		if (lastTime < result.newClip().endMicros() - 500_000L && clipRecords == 0) {
+		if (lastTime < result.newClip().endMicros()) {
+			throw new CutException("Verification failed: output ends at " + lastTime
+				+ " us before clip end " + result.newClip().endMicros() + " us in " + clipFile);
+		}
+		if (clipRecords == 0) {
 			throw new CutException("Verification failed: clip interval has zero packets in " + clipFile);
 		}
 	}
@@ -696,6 +700,12 @@ public final class ClipCutter {
 
 		CutClipResult finish() throws IOException {
 			if (!closed) {
+				// If a clip reaches EOF on a format-v2 recording whose final record(s) were skipped FLAG_RAW frames,
+				// preserve the recording's end clock with a benign KeepAlive strictly outside [startMicros, endMicros).
+				if (lastWrittenMicros < newClip.endMicros()) {
+					writer.write(Rec.packet(false, Phase.PLAY, newClip.endMicros(), WireWriter.s2cKeepAlive(0L)));
+					lastWrittenMicros = newClip.endMicros();
+				}
 				closed = true;
 				writer.close();
 			}

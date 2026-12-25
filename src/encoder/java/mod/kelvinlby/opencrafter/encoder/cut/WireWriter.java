@@ -239,4 +239,11 @@ final class WireWriter {
 			.writeVarInt(0)
 			.toByteArray();
 	}
+
+	static byte[] s2cKeepAlive(long id) {
+		return new WireWriter()
+			.writeVarInt(Protocol777.S2C_KEEP_ALIVE)
+			.writeLong(id)
+			.toByteArray();
+	}
 }
