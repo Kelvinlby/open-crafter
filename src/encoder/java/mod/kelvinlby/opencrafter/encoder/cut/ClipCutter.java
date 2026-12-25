@@ -20,10 +20,12 @@ import mod.kelvinlby.opencrafter.encoder.translate.TranslationException;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
@@ -63,12 +65,24 @@ public final class ClipCutter {
 	) {
 	}
 
+	/** Called with the finished clips right before the original recording is deleted; throwing keeps it. */
+	@FunctionalInterface
+	interface BeforeDelete {
+		void accept(RecordingCutResult result) throws IOException;
+	}
+
+	public static RecordingCutResult cutRecordingInPlace(Path sourcePath, List<RecordingClip> clips,
+														 CutConfig config, Path viaCacheRoot) throws IOException {
+		return cutRecordingInPlace(sourcePath, clips, config, viaCacheRoot, result -> {
+		});
+	}
+
 	/**
 	 * Splits {@code sourcePath} in place into one standalone {@code .mcrec} file per clip in
 	 * {@code clips} (which must be sorted and non-overlapping for this source).
 	 */
-	public static RecordingCutResult cutRecordingInPlace(Path sourcePath, List<RecordingClip> clips,
-														 CutConfig config, Path viaCacheRoot) throws IOException {
+	static RecordingCutResult cutRecordingInPlace(Path sourcePath, List<RecordingClip> clips, CutConfig config,
+												  Path viaCacheRoot, BeforeDelete beforeDelete) throws IOException {
 		config.validated();
 		if (clips.isEmpty()) {
 			throw new CutException("No clips provided for " + sourcePath);
@@ -159,6 +173,7 @@ public final class ClipCutter {
 				if (Files.exists(pc.finalFile)) {
 					throw new CutException("Target clip file already exists (refusing to overwrite): " + pc.finalFile);
 				}
+				forceToDisk(pc.stagedFile);
 				AtomicFiles.moveReplacing(pc.stagedFile, pc.finalFile);
 				promotedFiles.add(pc.finalFile);
 				long size = Files.size(pc.finalFile);
@@ -174,7 +189,10 @@ public final class ClipCutter {
 				));
 			}
 
-			// Only AFTER all split clips are safely written, verified, and promoted: delete original source!
+			forceToDisk(parentDir);
+			beforeDelete.accept(new RecordingCutResult(absSource, originalBytes, totalNewBytes, false, List.of(), finalResults));
+			// The clips and the journal entry are on disk. From here on a failure must not roll the clips back.
+			promotedFiles.clear();
 			List<Path> deleted = deleteSourceFiles(absSource, originalFiles);
 			return new RecordingCutResult(absSource, originalBytes, totalNewBytes, false, deleted, finalResults);
 		} catch (Throwable t) {
@@ -216,6 +234,8 @@ public final class ClipCutter {
 
 		int nextToOpen = 0;
 		List<ActiveWriter> activeWriters = new ArrayList<>();
+		// Complete clips that end on a slot switch whose fate the rest of the recording decides.
+		List<ActiveWriter> awaitingSlotUse = new ArrayList<>();
 		CutClipResult[] results = new CutClipResult[planned.size()];
 		McrecHeader firstHeader = null;
 		long lastTime = -1;
@@ -274,10 +294,25 @@ public final class ClipCutter {
 							while (it.hasNext()) {
 								ActiveWriter aw = it.next();
 								if (rec.timeMicros() >= aw.plan.keepEndMicros) {
-									results[aw.plan.index] = aw.finish();
 									it.remove();
+									if (state.heldSlots().undecided()) {
+										awaitingSlotUse.add(aw);
+									} else {
+										results[aw.plan.index] = aw.finish();
+									}
 								}
 							}
+						}
+
+						HeldSlotTracker.Change slotChange = state.heldSlots().accept(rec);
+						if (slotChange != HeldSlotTracker.Change.NONE) {
+							for (ActiveWriter aw : awaitingSlotUse) {
+								if (slotChange == HeldSlotTracker.Change.USED) {
+									aw.writeAfterEnd(rec);
+								}
+								results[aw.plan.index] = aw.finish();
+							}
+							awaitingSlotUse.clear();
 						}
 
 						// Feed state tracker while any clip still hasn't opened
@@ -361,6 +396,8 @@ public final class ClipCutter {
 				}
 			}
 
+			activeWriters.addAll(awaitingSlotUse);
+			awaitingSlotUse.clear();
 			// Flush and close any clips whose postroll reached EOF
 			for (ActiveWriter aw : activeWriters) {
 				results[aw.plan.index] = aw.finish();
@@ -368,6 +405,9 @@ public final class ClipCutter {
 			activeWriters.clear();
 		} finally {
 			for (ActiveWriter aw : activeWriters) {
+				aw.closeQuietly();
+			}
+			for (ActiveWriter aw : awaitingSlotUse) {
 				aw.closeQuietly();
 			}
 		}
@@ -607,7 +647,14 @@ public final class ClipCutter {
 		return planned;
 	}
 
-	private static List<Path> deleteSourceFiles(Path absSource, List<Path> originalFiles) throws IOException {
+	/** Flushes a file, or the entries of a directory, so a power loss cannot undo it. */
+	private static void forceToDisk(Path path) throws IOException {
+		try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ)) {
+			channel.force(true);
+		}
+	}
+
+	static List<Path> deleteSourceFiles(Path absSource, List<Path> originalFiles) throws IOException {
 		List<Path> deleted = new ArrayList<>();
 		if (Files.isDirectory(absSource)) {
 			deleteDirectoryRecursively(absSource);
@@ -696,6 +743,12 @@ public final class ClipCutter {
 			}
 			writer.write(new Rec(rec.flags(), shifted, rec.data()));
 			lastWrittenMicros = shifted;
+		}
+
+		/** Keeps the record that decides the clip's last slot switch, past the clip end where it is never replayed. */
+		void writeAfterEnd(Rec rec) throws IOException {
+			lastWrittenMicros = Math.max(lastWrittenMicros, newClip.endMicros());
+			writer.write(new Rec(rec.flags(), lastWrittenMicros, rec.data()));
 		}
 
 		CutClipResult finish() throws IOException {

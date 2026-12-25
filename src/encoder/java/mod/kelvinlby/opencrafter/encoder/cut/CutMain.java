@@ -23,6 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -109,6 +110,12 @@ public final class CutMain {
 			throw new CutException("clips.jsonl is empty: " + manifest);
 		}
 
+		if (opts.labelsPath() != null) {
+			requireLabelsMatchManifest(opts.labelsPath().toAbsolutePath().normalize(), manifest, entries);
+		}
+		// Taken before anything is written: recordings that arrived after the selection were never filtered.
+		FileTime selectionTime = Files.getLastModifiedTime(manifest);
+
 		// Group clips by resolved source recording while preserving original manifest line indices.
 		LinkedHashMap<Path, List<ManifestEntry>> grouped = new LinkedHashMap<>();
 		for (ManifestEntry entry : entries) {
@@ -131,12 +138,13 @@ public final class CutMain {
 		Set<Path> deletedOriginals = new HashSet<>();
 
 		int threads = Math.max(1, opts.workers());
-		try (var pool = Executors.newFixedThreadPool(threads)) {
+		CutJournal journal = CutJournal.open(manifest);
+		try (journal; var pool = Executors.newFixedThreadPool(threads)) {
 			List<Future<GroupOutcome>> futures = new ArrayList<>(grouped.size());
 			for (var group : grouped.entrySet()) {
 				Path source = group.getKey();
 				List<ManifestEntry> groupEntries = group.getValue();
-				futures.add(pool.submit(() -> cutGroup(source, groupEntries, opts.config(), viaCache)));
+				futures.add(pool.submit(() -> cutGroup(source, groupEntries, opts.config(), viaCache, journal)));
 			}
 
 			for (Future<GroupOutcome> f : futures) {
@@ -172,13 +180,12 @@ public final class CutMain {
 			}
 		}
 
-		// Atomically update clips.jsonl in place
-		writeManifestAtomically(manifest, updatedLines);
-
-		// Atomically update labels.jsonl.gz in place if provided
+		// Labels first: they are matched by the old clips, which an interrupted run can still look up.
 		if (opts.labelsPath() != null && !remapByKey.isEmpty()) {
 			rewriteLabelsAtomically(opts.labelsPath().toAbsolutePath().normalize(), manifest, remapByKey);
 		}
+		writeManifestAtomically(manifest, updatedLines);
+		journal.discard();
 
 		// Clean up dangling symlinks in sibling whole/ directory pointing to deleted originals
 		Path wholeDir = manifest.resolveSibling("whole");
@@ -188,7 +195,7 @@ public final class CutMain {
 
 		// Prune zero-clip recordings inside --packets only when explicitly requested and zero failures occurred.
 		if (opts.packetsDir() != null && opts.config().pruneZeroClipRecordings && summary.recordingsFailed == 0) {
-			pruneZeroClipRecordings(opts.packetsDir().toAbsolutePath().normalize(), protectedFiles, summary);
+			pruneZeroClipRecordings(opts.packetsDir().toAbsolutePath().normalize(), protectedFiles, selectionTime, summary);
 		}
 
 		summary.totalReclaimedBytes = Math.max(0L, summary.originalBytes - summary.newBytes) + summary.zeroClipReclaimedBytes;
@@ -206,12 +213,19 @@ public final class CutMain {
 								ClipCutter.@Nullable RecordingCutResult result, @Nullable String error) {
 	}
 
-	private static GroupOutcome cutGroup(Path source, List<ManifestEntry> entries, CutConfig config, Path viaCache) {
+	private static GroupOutcome cutGroup(Path source, List<ManifestEntry> entries, CutConfig config, Path viaCache,
+										 CutJournal journal) {
 		List<ManifestEntry> sorted = new ArrayList<>(entries);
 		sorted.sort(Comparator.comparingLong(e -> e.clip().startMicros()));
 		List<RecordingClip> clips = sorted.stream().map(ManifestEntry::clip).toList();
 		try {
-			ClipCutter.RecordingCutResult res = ClipCutter.cutRecordingInPlace(source, clips, config, viaCache);
+			ClipCutter.RecordingCutResult res = journal.finished(source, clips);
+			if (res == null) {
+				res = ClipCutter.cutRecordingInPlace(source, clips, config, viaCache, journal::record);
+			} else if (Files.exists(source)) {
+				// Interrupted between the journal entry and the deletion.
+				ClipCutter.deleteSourceFiles(source, Recording.open(source).sourceFiles());
+			}
 			return new GroupOutcome(source, sorted, res, null);
 		} catch (Exception e) {
 			String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
@@ -254,6 +268,28 @@ public final class CutMain {
 			throw e;
 		}
 		AtomicFiles.moveReplacing(tmp, manifest);
+	}
+
+	/** Labels of an older selection would keep pointing at recordings that no longer exist. */
+	private static void requireLabelsMatchManifest(Path labelsFile, Path manifest, List<ManifestEntry> entries) throws IOException {
+		Set<ClipKey> clips = new HashSet<>();
+		for (ManifestEntry entry : entries) {
+			clips.add(ClipKey.of(entry.resolvedSource(), entry.clip()));
+		}
+		try (BufferedReader in = new BufferedReader(new InputStreamReader(
+				new GZIPInputStream(Files.newInputStream(labelsFile)), StandardCharsets.UTF_8))) {
+			String line;
+			while ((line = in.readLine()) != null) {
+				if (line.isBlank()) {
+					continue;
+				}
+				RecordingClip clip = JSON.fromJson(JsonParser.parseString(line).getAsJsonObject().get("clip"), RecordingClip.class);
+				if (clip != null && !clips.contains(ClipKey.of(manifest.resolveSibling(clip.source()).toAbsolutePath().normalize(), clip))
+					&& Files.exists(manifest.resolveSibling(clip.source()))) {
+					throw new CutException("Labels do not belong to this clips.jsonl, relabel first: " + clip);
+				}
+			}
+		}
 	}
 
 	private static void rewriteLabelsAtomically(Path labelsFile, Path manifest,
@@ -301,7 +337,8 @@ public final class CutMain {
 		AtomicFiles.moveReplacing(tmp, labelsFile);
 	}
 
-	private static void pruneZeroClipRecordings(Path packetsDir, Set<Path> protectedFiles, Summary summary) throws IOException {
+	private static void pruneZeroClipRecordings(Path packetsDir, Set<Path> protectedFiles,
+												FileTime selectionTime, Summary summary) throws IOException {
 		List<Path> found = findFinalizedRecordings(packetsDir);
 		for (Path recPath : found) {
 			Path abs = recPath.toAbsolutePath().normalize();
@@ -321,7 +358,7 @@ public final class CutMain {
 					break;
 				}
 			}
-			if (anyProtected) {
+			if (anyProtected || arrivedAfter(rec, selectionTime)) {
 				continue;
 			}
 			long bytes = rec.storedBytes();
@@ -335,6 +372,18 @@ public final class CutMain {
 			summary.zeroClipRecordingsDeleted++;
 			summary.zeroClipReclaimedBytes += bytes;
 		}
+	}
+
+	/** Uses the inode change time: a sync tool restores old modification times on files it just copied. */
+	private static boolean arrivedAfter(Recording recording, FileTime selectionTime) throws IOException {
+		boolean unix = recording.path().getFileSystem().supportedFileAttributeViews().contains("unix");
+		for (Path file : recording.sourceFiles()) {
+			FileTime time = unix ? (FileTime) Files.getAttribute(file, "unix:ctime") : Files.getLastModifiedTime(file);
+			if (time.compareTo(selectionTime) > 0) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static List<Path> findFinalizedRecordings(Path root) throws IOException {

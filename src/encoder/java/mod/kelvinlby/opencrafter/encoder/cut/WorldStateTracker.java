@@ -20,7 +20,12 @@ import java.util.UUID;
  * gap marker, or non-finite value throws {@link CutException}.
  */
 final class WorldStateTracker {
+	/** A dig without a punch for this long is stale; the replay aborts it too. */
+	private static final long STALE_DIG_MICROS = 2_000_000L;
+	private static final int MAX_DIG_TICKS = 400;
+
 	private final double defaultTps;
+	private final HeldSlotTracker heldSlots = new HeldSlotTracker();
 
 	// ---- Bootstrap / Configuration phase ---------------------------------------------------------
 	private final List<Rec> loginPackets = new ArrayList<>();
@@ -45,6 +50,12 @@ final class WorldStateTracker {
 	private @Nullable Rec lastTickingState;
 	private @Nullable Rec lastSetTime;
 	private long lastSetTimeMicros;
+	/** The server sends the day clocks once at join; later SetTime packets only carry the game time. */
+	private final LinkedHashMap<Integer, WorldClock> worldClocks = new LinkedHashMap<>();
+	private long gameTime;
+	private String dimension = "";
+	private @Nullable Float rainLevel;
+	private @Nullable Float thunderLevel;
 	private @Nullable BorderState border;
 
 	// ---- Chunks (reset on Login or Respawn) ------------------------------------------------------
@@ -67,11 +78,10 @@ final class WorldStateTracker {
 	private @Nullable Boolean localSprinting;
 	private @Nullable byte[] lastC2SAbilities;
 	private @Nullable byte[] lastC2SMoveVehicle;
-	private int currentHotbarSlot = -1;
+	private @Nullable OpenDig openDig;
 	private @Nullable Rec lastS2CAbilities;
 	private @Nullable Rec lastHealth;
 	private @Nullable Rec lastExperience;
-	private @Nullable Rec lastHeldSlot;
 	private @Nullable Rec lastCamera;
 	private @Nullable Rec lastCombatKill;
 	private final LinkedHashMap<String, TimedCooldown> cooldowns = new LinkedHashMap<>();
@@ -113,6 +123,11 @@ final class WorldStateTracker {
 	WorldStateTracker(double defaultTps) {
 		this.defaultTps = defaultTps;
 		this.activeTps = defaultTps;
+	}
+
+	/** Must be fed every record by the caller, also those after the last snapshot. */
+	HeldSlotTracker heldSlots() {
+		return heldSlots;
 	}
 
 	boolean seenLogin() {
@@ -207,7 +222,7 @@ final class WorldStateTracker {
 				inPlay = false;
 			}
 			case Protocol777.S2C_LOGIN -> handleLogin(r, rec);
-			case Protocol777.S2C_RESPAWN -> handleRespawn(rec);
+			case Protocol777.S2C_RESPAWN -> handleRespawn(r, rec);
 
 			// ---- Chunks ----
 			case Protocol777.S2C_SET_CHUNK_CACHE_RADIUS -> {
@@ -369,9 +384,7 @@ final class WorldStateTracker {
 			case Protocol777.S2C_SET_HEALTH -> lastHealth = rec;
 			case Protocol777.S2C_SET_EXPERIENCE -> lastExperience = rec;
 			case Protocol777.S2C_SET_HELD_SLOT -> {
-				int slot = r.readVarInt();
-				lastHeldSlot = rec;
-				currentHotbarSlot = slot;
+				// Followed by HeldSlotTracker.
 			}
 			case Protocol777.S2C_SET_CAMERA -> {
 				r.readVarInt();
@@ -477,10 +490,7 @@ final class WorldStateTracker {
 				tickingFrozen = frozen;
 				lastTickingState = rec;
 			}
-			case Protocol777.S2C_SET_TIME -> {
-				lastSetTime = rec;
-				lastSetTimeMicros = rec.timeMicros();
-			}
+			case Protocol777.S2C_SET_TIME -> handleSetTime(r, rec);
 			case Protocol777.S2C_CHANGE_DIFFICULTY -> lastDifficulty = rec;
 			case Protocol777.S2C_GAME_EVENT -> handleGameEvent(r, rec);
 			case Protocol777.S2C_GAME_RULE_VALUES -> gameRuleValues.add(rec);
@@ -710,10 +720,15 @@ final class WorldStateTracker {
 					localSprinting = Boolean.FALSE;
 				}
 			}
-			case Protocol777.C2S_SET_CARRIED_ITEM -> {
-				int slot = r.readShort();
-				if (slot >= 0 && slot < 9) {
-					currentHotbarSlot = slot;
+			case Protocol777.C2S_PLAYER_ACTION -> handlePlayerAction(r.readVarInt(), rec);
+			case Protocol777.C2S_PUNCH -> {
+				if (openDig != null) {
+					openDig.punched(rec.timeMicros());
+				}
+			}
+			case Protocol777.C2S_CLIENT_TICK_END -> {
+				if (openDig != null) {
+					openDig.endTick();
 				}
 			}
 			case Protocol777.C2S_CONTAINER_CLICK -> {
@@ -738,6 +753,28 @@ final class WorldStateTracker {
 		}
 	}
 
+	private void handlePlayerAction(int action, Rec rec) {
+		switch (action) {
+			case Protocol777.ACTION_START_DESTROY -> openDig = new OpenDig(rec);
+			case Protocol777.ACTION_ABORT_DESTROY, Protocol777.ACTION_STOP_DESTROY -> openDig = null;
+			case Protocol777.ACTION_DROP_ALL, Protocol777.ACTION_DROP_ITEM -> {
+				// The client removes the item itself and the server never confirms the slot.
+				int slot = heldSlots.sentSlot();
+				if (isHotbarSlot(slot)) {
+					inventoryJournal.add(Rec.packet(false, Phase.PLAY, rec.timeMicros(), WireWriter.s2cSetHeldSlot(slot)));
+				}
+				inventoryJournal.add(rec);
+			}
+			default -> {
+				// No durable client-only state.
+			}
+		}
+	}
+
+	private static boolean isHotbarSlot(int slot) {
+		return slot >= 0 && slot < 9;
+	}
+
 	// ---- Specific S2C packet parsers -------------------------------------------------------------
 
 	private void handleLogin(WireReader r, Rec rec) throws CutException {
@@ -747,9 +784,51 @@ final class WorldStateTracker {
 		loginPacket = rec;
 		localPlayerId = playerId;
 		localPlayerExtras = new EntityExtras();
+		dimension = readLoginDimension(r);
 	}
 
-	private void handleRespawn(Rec rec) throws CutException {
+	private static String readLoginDimension(WireReader r) throws CutException {
+		r.readBoolean(); // hardcore
+		int levels = r.readVarInt();
+		for (int i = 0; i < levels; i++) {
+			r.readString(32767);
+		}
+		r.readVarInt(); // max players
+		r.readVarInt(); // chunk radius
+		r.readVarInt(); // simulation distance
+		r.readBoolean(); // reduced debug info
+		r.readBoolean(); // show death screen
+		r.readBoolean(); // limited crafting
+		return readSpawnDimension(r);
+	}
+
+	/** Leading fields of {@code CommonPlayerSpawnInfo}. */
+	private static String readSpawnDimension(WireReader r) throws CutException {
+		r.readVarInt(); // dimension type
+		return r.readString(32767);
+	}
+
+	private void handleSetTime(WireReader r, Rec rec) throws CutException {
+		long newGameTime = r.readLong();
+		for (WorldClock clock : worldClocks.values()) {
+			clock.advance(newGameTime - gameTime);
+		}
+		gameTime = newGameTime;
+		int count = r.readVarInt();
+		if (count < 0 || count > 1024) {
+			throw new CutException("Implausible WorldClock map size " + count);
+		}
+		for (int i = 0; i < count; i++) {
+			worldClocks.put(r.readVarInt(), new WorldClock(r.readVarLong(), r.readFloat(), r.readFloat()));
+		}
+		if (r.remaining() != 0) {
+			throw new CutException("Unexpected trailing bytes (" + r.remaining() + ") in SetTime");
+		}
+		lastSetTime = rec;
+		lastSetTimeMicros = rec.timeMicros();
+	}
+
+	private void handleRespawn(WireReader r, Rec rec) throws CutException {
 		if (!seenLogin) {
 			throw new CutException("Received Respawn before Login at " + rec.timeMicros() + " us");
 		}
@@ -759,6 +838,18 @@ final class WorldStateTracker {
 			throw new CutException("Truncated Respawn packet at " + rec.timeMicros() + " us");
 		}
 		byte dataToKeep = data[data.length - 1];
+		String newDimension = readSpawnDimension(r);
+		if (!newDimension.equals(dimension)) {
+			// A new client level starts dry, and the server only sends weather when it rains there.
+			rainLevel = null;
+			thunderLevel = null;
+			dimension = newDimension;
+		}
+		// The respawn packet sets the game mode, and the new player has no cooldowns, flight or dig.
+		gameEvents.remove(Protocol777.GAME_EVENT_CHANGE_GAME_MODE);
+		cooldowns.clear();
+		lastC2SAbilities = null;
+		openDig = null;
 		lastRespawn = rec;
 		liveChunks.clear();
 		liveEntities.clear();
@@ -1038,13 +1129,14 @@ final class WorldStateTracker {
 
 	private void handleGameEvent(WireReader r, Rec rec) throws CutException {
 		int eventId = r.readUnsignedByte();
-		r.readFloat();
+		float param = r.readFloat();
 		switch (eventId) {
-			case Protocol777.GAME_EVENT_START_RAINING, Protocol777.GAME_EVENT_STOP_RAINING ->
-				gameEvents.put(Protocol777.GAME_EVENT_START_RAINING, rec);
+			// As ClientPacketListener: start resets the level to 0, stop to 1, and level changes follow.
+			case Protocol777.GAME_EVENT_START_RAINING -> rainLevel = 0.0F;
+			case Protocol777.GAME_EVENT_STOP_RAINING -> rainLevel = 1.0F;
+			case Protocol777.GAME_EVENT_RAIN_LEVEL_CHANGE -> rainLevel = param;
+			case Protocol777.GAME_EVENT_THUNDER_LEVEL_CHANGE -> thunderLevel = param;
 			case Protocol777.GAME_EVENT_CHANGE_GAME_MODE,
-				 Protocol777.GAME_EVENT_RAIN_LEVEL_CHANGE,
-				 Protocol777.GAME_EVENT_THUNDER_LEVEL_CHANGE,
 				 Protocol777.GAME_EVENT_IMMEDIATE_RESPAWN,
 				 Protocol777.GAME_EVENT_LIMITED_CRAFTING ->
 				gameEvents.put(eventId, rec);
@@ -1113,6 +1205,11 @@ final class WorldStateTracker {
 		lastTickingState = null;
 		lastSetTime = null;
 		lastSetTimeMicros = 0;
+		worldClocks.clear();
+		gameTime = 0;
+		dimension = "";
+		rainLevel = null;
+		thunderLevel = null;
 		border = null;
 		lastChunkCacheRadius = null;
 		lastChunkCacheCenter = null;
@@ -1129,11 +1226,10 @@ final class WorldStateTracker {
 		localSprinting = null;
 		lastC2SAbilities = null;
 		lastC2SMoveVehicle = null;
-		currentHotbarSlot = -1;
+		openDig = null;
 		lastS2CAbilities = null;
 		lastHealth = null;
 		lastExperience = null;
-		lastHeldSlot = null;
 		lastCamera = null;
 		lastCombatKill = null;
 		cooldowns.clear();
@@ -1218,12 +1314,13 @@ final class WorldStateTracker {
 		emitPlayS2C(out, preLoadTime, lastTickingState);
 		// Initial time for LOADING sky/lightmap; re-synced post-load at keepStartNew - pingMicros for tick-exact parity.
 		if (lastSetTime != null) {
-			emitPlayS2C(out, preLoadTime, rewriteSetTime(lastSetTime, lastSetTimeMicros, origKeepStartMicros));
+			out.add(setTimeAt(preLoadTime, lastSetTimeMicros, origKeepStartMicros));
 		}
 		emitPlayS2C(out, preLoadTime, lastDifficulty);
 		for (Rec ge : gameEvents.values()) {
 			emitPlayS2C(out, preLoadTime, ge);
 		}
+		emitWeather(out, preLoadTime);
 		for (Rec gr : gameRuleValues) {
 			emitPlayS2C(out, preLoadTime, gr);
 		}
@@ -1330,12 +1427,9 @@ final class WorldStateTracker {
 		emitPlayS2C(out, preLoadTime, lastS2CAbilities);
 		emitPlayS2C(out, preLoadTime, lastHealth);
 		emitPlayS2C(out, preLoadTime, lastExperience);
-		if (currentHotbarSlot >= 0 && currentHotbarSlot < 9) {
-			// Authoritative S2C held slot so SlotPruner never drops it and the rendered hand matches immediately.
-			out.add(Rec.packet(false, Phase.PLAY, preLoadTime, WireWriter.s2cSetHeldSlot(currentHotbarSlot)));
-		} else {
-			emitPlayS2C(out, preLoadTime, lastHeldSlot);
-		}
+		// The slot in use comes from the server so SlotPruner never drops it; a later unused switch follows below.
+		int usedSlot = isHotbarSlot(heldSlots.usedSlot()) ? heldSlots.usedSlot() : heldSlots.sentSlot();
+		emitHeldSlot(out, preLoadTime, usedSlot);
 		emitPlayS2C(out, preLoadTime, lastOpLevelEvent);
 		emitPlayS2C(out, preLoadTime, lastReducedDebugEvent);
 		if (lastCamera != null) {
@@ -1399,9 +1493,18 @@ final class WorldStateTracker {
 				tCursor += tickMicros;
 			}
 		}
+		if (isHotbarSlot(usedSlot) && movesHeldSlot(inventoryJournal)) {
+			emitHeldSlot(out, tCursor, usedSlot);
+			lastPostLoadS2C = tCursor;
+			tCursor += s2cStepMicros;
+		}
 
-		// Final player C2S sync tick on exact TPS grid (hotbar slot is already synced authoritatively via S2C_SET_HELD_SLOT)
+		// Final player C2S sync tick on exact TPS grid
 		boolean emittedSyncC2S = false;
+		if (heldSlots.undecided() && isHotbarSlot(heldSlots.sentSlot()) && heldSlots.sentSlot() != usedSlot) {
+			out.add(Rec.packet(true, Phase.PLAY, tCursor, WireWriter.c2sSetCarriedItem(heldSlots.sentSlot())));
+			emittedSyncC2S = true;
+		}
 		if (lastPlayerInput != null) {
 			out.add(Rec.packet(true, Phase.PLAY, tCursor, lastPlayerInput));
 			emittedSyncC2S = true;
@@ -1428,6 +1531,10 @@ final class WorldStateTracker {
 		if (emittedSyncC2S) {
 			out.add(Rec.packet(true, Phase.PLAY, tCursor, WireWriter.c2sClientTickEnd()));
 			tCursor += tickMicros;
+		}
+
+		if (openDig != null && origKeepStartMicros - openDig.lastPunchMicros <= STALE_DIG_MICROS) {
+			tCursor = emitOpenDig(out, tCursor, tickMicros, openDig);
 		}
 
 		// 5. Align keepStartNew onto the exact original FramePacer grid (preserving phase mod alignUnit)
@@ -1473,7 +1580,7 @@ final class WorldStateTracker {
 
 	private void emitTimedSyncBurst(List<Rec> out, long timeMicros, long targetOrigMicros) throws CutException {
 		if (lastSetTime != null) {
-			emitPlayS2C(out, timeMicros, rewriteSetTime(lastSetTime, Math.max(lastSetTimeMicros, this.loadedMicros), targetOrigMicros));
+			out.add(setTimeAt(timeMicros, Math.max(lastSetTimeMicros, this.loadedMicros), targetOrigMicros));
 		}
 		emitBorder(out, timeMicros, targetOrigMicros);
 		for (EntityState entity : liveEntities.values()) {
@@ -1560,45 +1667,54 @@ final class WorldStateTracker {
 		emitPlayS2C(out, timeMicros, border.warningDistancePacket);
 	}
 
-	private Rec rewriteSetTime(Rec original, long origMicros, long targetMicros) throws CutException {
-		double elapsed = tickingFrozen ? 0.0 : (targetMicros - origMicros) * activeTps / 1_000_000.0;
-		if (Math.abs(elapsed) < 0.5) {
-			return original;
-		}
-		WireReader r = new WireReader(original.data());
-		int pid = r.readVarInt();
-		if (pid != Protocol777.S2C_SET_TIME) {
-			throw new CutException("Expected SetTime packet");
-		}
-		long gameTime = r.readLong();
-		int count = r.readVarInt();
-		if (count < 0 || count > 1024) {
-			throw new CutException("Implausible WorldClock map size " + count);
-		}
+	/** The game time and every world clock as the client had them at {@code targetMicros}. */
+	private Rec setTimeAt(long timeMicros, long knownMicros, long targetMicros) {
+		long elapsed = signedElapsedTicks(knownMicros, targetMicros);
 		WireWriter w = new WireWriter()
 			.writeVarInt(Protocol777.S2C_SET_TIME)
-			.writeLong(Math.max(0L, gameTime + Math.round(elapsed)))
-			.writeVarInt(count);
-		for (int i = 0; i < count; i++) {
-			int clockId = r.readVarInt();
-			long totalTicks = r.readVarLong();
-			float partialTick = r.readFloat();
-			float rate = r.readFloat();
-			if (rate > 0.0F) {
-				double adv = elapsed * rate + partialTick;
-				long whole = (long) Math.floor(adv);
-				long newTotal = totalTicks + whole;
-				if (newTotal >= 0) {
-					totalTicks = newTotal;
-					partialTick = (float) (adv - whole);
-				}
-			}
-			w.writeVarInt(clockId).writeVarLong(totalTicks).writeFloat(partialTick).writeFloat(rate);
+			.writeLong(Math.max(0L, gameTime + elapsed))
+			.writeVarInt(worldClocks.size());
+		for (Map.Entry<Integer, WorldClock> entry : worldClocks.entrySet()) {
+			WorldClock clock = entry.getValue().copy();
+			clock.advance(elapsed);
+			w.writeVarInt(entry.getKey()).writeVarLong(clock.totalTicks).writeFloat(clock.partialTick).writeFloat(clock.rate);
 		}
-		if (r.remaining() != 0) {
-			throw new CutException("Unexpected trailing bytes (" + r.remaining() + ") in SetTime");
+		return Rec.packet(false, Phase.PLAY, timeMicros, w.toByteArray());
+	}
+
+	private void emitWeather(List<Rec> out, long timeMicros) {
+		if (rainLevel != null) {
+			out.add(Rec.packet(false, Phase.PLAY, timeMicros,
+				WireWriter.s2cGameEvent(Protocol777.GAME_EVENT_RAIN_LEVEL_CHANGE, rainLevel)));
 		}
-		return Rec.packet(false, Phase.PLAY, original.timeMicros(), w.toByteArray());
+		if (thunderLevel != null) {
+			out.add(Rec.packet(false, Phase.PLAY, timeMicros,
+				WireWriter.s2cGameEvent(Protocol777.GAME_EVENT_THUNDER_LEVEL_CHANGE, thunderLevel)));
+		}
+	}
+
+	private static void emitHeldSlot(List<Rec> out, long timeMicros, int slot) {
+		if (isHotbarSlot(slot)) {
+			out.add(Rec.packet(false, Phase.PLAY, timeMicros, WireWriter.s2cSetHeldSlot(slot)));
+		}
+	}
+
+	private static boolean movesHeldSlot(List<Rec> journal) {
+		return journal.stream().anyMatch(rec -> !rec.c2s() && rec.packetId() == Protocol777.S2C_SET_HELD_SLOT);
+	}
+
+	/** Starts the unfinished dig again and repeats its punches, so the cracks have grown as far. */
+	private long emitOpenDig(List<Rec> out, long tCursor, long tickMicros, OpenDig dig) {
+		out.add(Rec.packet(true, Phase.PLAY, tCursor, dig.start.data()));
+		out.add(Rec.packet(true, Phase.PLAY, tCursor, WireWriter.c2sPunch()));
+		out.add(Rec.packet(true, Phase.PLAY, tCursor, WireWriter.c2sClientTickEnd()));
+		long time = tCursor + tickMicros;
+		for (int i = 0; i < Math.min(dig.progressTicks, MAX_DIG_TICKS); i++) {
+			out.add(Rec.packet(true, Phase.PLAY, time, WireWriter.c2sPunch()));
+			out.add(Rec.packet(true, Phase.PLAY, time, WireWriter.c2sClientTickEnd()));
+			time += tickMicros;
+		}
+		return time;
 	}
 
 	private static byte[] encodeChunksBiomes(List<ChunkBiomeEntry> entries) {
@@ -1698,6 +1814,57 @@ final class WorldStateTracker {
 	}
 
 	// ---- Internal state records ------------------------------------------------------------------
+
+	/** One entry of the client's {@code ClientClockManager}, with the same rounding. */
+	private static final class WorldClock {
+		long totalTicks;
+		float partialTick;
+		final float rate;
+
+		WorldClock(long totalTicks, float partialTick, float rate) {
+			this.totalTicks = totalTicks;
+			this.partialTick = partialTick;
+			this.rate = rate;
+		}
+
+		WorldClock copy() {
+			return new WorldClock(totalTicks, partialTick, rate);
+		}
+
+		void advance(long gameTicks) {
+			double ticks = partialTick + (double) gameTicks * rate;
+			long whole = (long) Math.floor(ticks);
+			partialTick = (float) (ticks - whole);
+			totalTicks += whole;
+		}
+	}
+
+	/** A block the player started to break and has neither finished nor let go of. */
+	private static final class OpenDig {
+		final Rec start;
+		long lastPunchMicros;
+		int progressTicks;
+		private boolean punchedThisTick;
+		private boolean startTick = true;
+
+		OpenDig(Rec start) {
+			this.start = start;
+			this.lastPunchMicros = start.timeMicros();
+		}
+
+		void punched(long micros) {
+			lastPunchMicros = micros;
+			punchedThisTick = true;
+		}
+
+		void endTick() {
+			if (punchedThisTick && !startTick) {
+				progressTicks++;
+			}
+			punchedThisTick = false;
+			startTick = false;
+		}
+	}
 
 	private record BlockEventKey(long packedPos, int b0) {
 	}

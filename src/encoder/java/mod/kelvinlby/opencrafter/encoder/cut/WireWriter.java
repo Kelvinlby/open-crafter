@@ -206,6 +206,10 @@ final class WireWriter {
 		return new WireWriter().writeVarInt(Protocol777.C2S_CLIENT_TICK_END).toByteArray();
 	}
 
+	static byte[] c2sPunch() {
+		return new WireWriter().writeVarInt(Protocol777.C2S_PUNCH).toByteArray();
+	}
+
 	static byte[] c2sSetCarriedItem(int slot) {
 		return new WireWriter()
 			.writeVarInt(Protocol777.C2S_SET_CARRIED_ITEM)

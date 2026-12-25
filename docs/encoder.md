@@ -215,6 +215,21 @@ state across non-clip sections without launching a Minecraft client:
   leaves the original recording untouched (and skips zero-clip pruning if any recording failed).
   `clips.jsonl` (and `labels.jsonl.gz` if passed) are rewritten atomically in place, and
   `cut-summary.json` is written beside `clips.jsonl`.
+- **Interrupted runs**: finished recordings are logged in `.clips.jsonl.cut-journal` before their
+  originals are deleted. Run the same command again to continue; the manifest and labels are
+  rewritten at the end. Labels must belong to the same `clips.jsonl`, otherwise nothing is cut.
+- **Pruning**: `-Ppackets` deletes every recording there that has no clip in `clips.jsonl`, except
+  files that arrived after `clips.jsonl` was written. Leave it out while recordings are syncing.
+
+What a cut clip does not keep:
+
+- Raw client frames (`rawC2S`, format 2) are dropped for good. The encoder never reads them.
+- Renders are not byte-identical to those of the original. Even two renders of the *same*
+  recording differ (animation time, particles and entity randomness). Counters that run from the
+  join also restart: `recorded_ticks`, `recording_micros`, interaction ids and full turns in
+  `yaw_raw`. Item use that began before the preroll is not resumed.
+- Every clip carries its own world snapshot, so small recordings can grow. The savings come from
+  long recordings with little selected time.
 
 #### `CutConfig` reference (`-Pconfig=cut.json` / `opencrafter.replay.CutConfig`)
 

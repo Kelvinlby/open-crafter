@@ -476,9 +476,13 @@ class ClipCutterTest {
 		ClipCutter.CutClipResult clip = res.clips().getFirst();
 
 		List<Integer> emittedSlots = new ArrayList<>();
+		int lastClientSlot = -1;
 		try (RecordingReader r = Recording.open(clip.outputFile()).reader()) {
 			Rec rec;
 			while ((rec = r.next()) != null) {
+				if (rec.phase() == Phase.PLAY && rec.c2s() && rec.packetId() == Protocol777.C2S_SET_CARRIED_ITEM) {
+					lastClientSlot = rec.data()[2];
+				}
 				if (rec.phase() == Phase.PLAY && !rec.c2s() && rec.packetId() == Protocol777.S2C_SET_HELD_SLOT) {
 					WireReader wr = new WireReader(rec.data());
 					wr.readVarInt();
@@ -486,7 +490,114 @@ class ClipCutterTest {
 				}
 			}
 		}
-		assertEquals(List.of(5), emittedSlots, "Must emit only authoritative slot 5 without stale S2C_SET_HELD_SLOT(2)");
+		// Slot 5 was never used, so a pruned replay keeps 2; the C2S switch that follows gives an unpruned one 5.
+		assertEquals(List.of(2), emittedSlots);
+		assertEquals(5, lastClientSlot);
+	}
+
+	@Test
+	void dayClockSurvivesTimePacketsWithoutClocks(@TempDir Path dir) throws IOException {
+		List<Rec> out = cutWith(dir, Rec.packet(false, Phase.PLAY, 15_000, setTime(1000, 0, 13000)),
+			Rec.packet(false, Phase.PLAY, 10 * SEC, setTime(1200)));
+		WireReader r = new WireReader(packets(out, false, Protocol777.S2C_SET_TIME).getLast().data());
+		r.readVarInt();
+		assertEquals(1360, r.readLong()); // 18 s, 8 s after the last packet
+		assertEquals(1, r.readVarInt());
+		assertEquals(0, r.readVarInt());
+		assertEquals(13360, r.readVarLong());
+	}
+
+	@Test
+	void weatherEndsWithTheDimensionAndKeepsItsLastLevel(@TempDir Path dir) throws IOException {
+		Rec level = Rec.packet(false, Phase.PLAY, 2 * SEC, WireWriter.s2cGameEvent(Protocol777.GAME_EVENT_RAIN_LEVEL_CHANGE, 1.0F));
+		Rec stop = Rec.packet(false, Phase.PLAY, 3 * SEC, WireWriter.s2cGameEvent(Protocol777.GAME_EVENT_STOP_RAINING, 0.0F));
+		Rec dry = Rec.packet(false, Phase.PLAY, 3 * SEC + 1, WireWriter.s2cGameEvent(Protocol777.GAME_EVENT_RAIN_LEVEL_CHANGE, 0.0F));
+		List<Float> levels = rainLevels(cutWith(Files.createDirectory(dir.resolve("a")), level, stop, dry));
+		assertEquals(List.of(0.0F), levels, "STOP_RAINING must not be emitted after the level");
+		assertEquals(List.of(), rainLevels(cutWith(Files.createDirectory(dir.resolve("b")), level,
+			Rec.packet(false, Phase.PLAY, 4 * SEC, respawnPacket("minecraft:the_nether")),
+			Rec.packet(false, Phase.PLAY, 5 * SEC, chunkPacket(0, 0, 64)))));
+	}
+
+	private static List<Float> rainLevels(List<Rec> records) throws CutException {
+		List<Float> levels = new ArrayList<>();
+		for (Rec rec : packets(records, false, Protocol777.S2C_GAME_EVENT)) {
+			WireReader r = new WireReader(rec.data());
+			r.readVarInt();
+			int event = r.readUnsignedByte();
+			if (event != Protocol777.GAME_EVENT_LEVEL_CHUNKS_LOAD_START) {
+				assertEquals(Protocol777.GAME_EVENT_RAIN_LEVEL_CHANGE, event);
+				levels.add(r.readFloat());
+			}
+		}
+		return levels;
+	}
+
+	@Test
+	void unusedSlotSwitchKeepsItsMeaningForPruning(@TempDir Path dir) throws IOException {
+		Rec use = Rec.packet(true, Phase.PLAY, 6 * SEC, playerAction(Protocol777.ACTION_SWAP_OFFHAND));
+		Rec first = Rec.packet(true, Phase.PLAY, 5 * SEC, WireWriter.c2sSetCarriedItem(6));
+		Rec idle = Rec.packet(true, Phase.PLAY, 10 * SEC, WireWriter.c2sSetCarriedItem(2));
+		List<Rec> unused = cutWith(Files.createDirectory(dir.resolve("a")), first, use, idle);
+		assertEquals(6, packets(unused, false, Protocol777.S2C_SET_HELD_SLOT).getLast().data()[1]);
+		assertEquals(2, packets(unused, true, Protocol777.C2S_SET_CARRIED_ITEM).getLast().data()[2]);
+		assertEquals(0, packets(unused, true, Protocol777.C2S_PLAYER_ACTION).size());
+
+		// Used only long after the clip: the pruning needs to see that use.
+		List<Rec> usedLater = cutWith(Files.createDirectory(dir.resolve("b")), first, use, idle,
+			Rec.packet(true, Phase.PLAY, 50 * SEC, playerAction(Protocol777.ACTION_SWAP_OFFHAND)));
+		assertEquals(Protocol777.C2S_PLAYER_ACTION, usedLater.getLast().packetId());
+	}
+
+	@Test
+	void droppedItemsAndOpenDigsAreRepeated(@TempDir Path dir) throws IOException {
+		List<Rec> extra = new ArrayList<>();
+		extra.add(Rec.packet(true, Phase.PLAY, 5 * SEC, WireWriter.c2sSetCarriedItem(3)));
+		extra.add(Rec.packet(true, Phase.PLAY, 6 * SEC, playerAction(Protocol777.ACTION_DROP_ITEM)));
+		extra.add(Rec.packet(true, Phase.PLAY, 17 * SEC, playerAction(Protocol777.ACTION_START_DESTROY)));
+		for (long t = 17 * SEC + 10_000; t < 18 * SEC; t += 50_000) {
+			extra.add(Rec.packet(true, Phase.PLAY, t, WireWriter.c2sPunch()));
+		}
+		List<Rec> out = cutWith(dir, extra.toArray(Rec[]::new));
+		List<Integer> actions = packets(out, true, Protocol777.C2S_PLAYER_ACTION).stream().map(r -> (int) r.data()[1]).toList();
+		assertEquals(List.of(Protocol777.ACTION_DROP_ITEM, Protocol777.ACTION_START_DESTROY), actions);
+		// The start tick plus the 18 finished ticks before the 18 s keep start.
+		assertEquals(19, packets(out, true, Protocol777.C2S_PUNCH).size());
+	}
+
+	@Test
+	void interruptedRunResumesFromTheJournal(@TempDir Path dir) throws Exception {
+		Path src = dir.resolve("one.mcrec");
+		writeRecording(src, "conn", "rec", 0, buildSimpleRecording(1, 60 * SEC));
+		Path manifest = dir.resolve("clips.jsonl");
+		RecordingClip clip = new RecordingClip(src.toString(), "conn", 20 * SEC, 28 * SEC);
+		Files.writeString(manifest, JSON.toJson(clip) + "\n");
+		RecordingClip cut;
+		// The recording was cut and deleted, but the process died before the manifest was rewritten.
+		try (CutJournal journal = CutJournal.open(manifest)) {
+			cut = ClipCutter.cutRecordingInPlace(src, List.of(clip), new CutConfig(), dir, journal::record).clips().getFirst().newClip();
+		}
+		assertFalse(Files.exists(src));
+		CutMain.Summary summary = CutMain.run(new CutMain.Options(manifest, null, null, 1, new CutConfig(), null));
+		assertEquals(0, summary.recordingsFailed, "Errors: " + summary.errors);
+		assertEquals(cut, JSON.fromJson(Files.readString(manifest), RecordingClip.class));
+		assertFalse(Files.exists(dir.resolve(".clips.jsonl.cut-journal")));
+	}
+
+	@Test
+	void pruningKeepsRecordingsThatArrivedAfterTheSelection(@TempDir Path dir) throws Exception {
+		Path packets = Files.createDirectory(dir.resolve("packets"));
+		Path src = packets.resolve("one.mcrec");
+		writeRecording(src, "conn", "rec", 0, buildSimpleRecording(1, 60 * SEC));
+		Path manifest = dir.resolve("clips.jsonl");
+		Files.writeString(manifest, JSON.toJson(new RecordingClip(src.toString(), "conn", 20 * SEC, 28 * SEC)) + "\n");
+		Thread.sleep(20);
+		Path late = packets.resolve("late.mcrec");
+		writeRecording(late, "late", "late", 0, buildSimpleRecording(1, 20 * SEC));
+		Files.setLastModifiedTime(late, java.nio.file.attribute.FileTime.fromMillis(0)); // as rsync -t does
+		CutMain.Summary summary = CutMain.run(new CutMain.Options(manifest, packets, null, 1, new CutConfig(), null));
+		assertEquals(0, summary.zeroClipRecordingsDeleted);
+		assertTrue(Files.exists(late));
 	}
 
 	// ---- Helpers ---------------------------------------------------------------------------------
@@ -545,7 +656,49 @@ class ClipCutterTest {
 	}
 
 	private static byte[] loginPacket(int playerId) {
-		return new WireWriter().writeVarInt(Protocol777.S2C_LOGIN).writeInt(playerId).writeBoolean(false).toByteArray();
+		return new WireWriter().writeVarInt(Protocol777.S2C_LOGIN).writeInt(playerId).writeBoolean(false)
+			.writeVarInt(0).writeVarInt(20).writeVarInt(8).writeVarInt(8)
+			.writeBoolean(false).writeBoolean(true).writeBoolean(false)
+			.writeVarInt(0).writeString("minecraft:overworld").toByteArray();
+	}
+
+	private static byte[] respawnPacket(String dimension) {
+		return new WireWriter().writeVarInt(Protocol777.S2C_RESPAWN).writeVarInt(0).writeString(dimension).writeByte(3).toByteArray();
+	}
+
+	private static byte[] setTime(long gameTime, long... clockIdAndTicks) {
+		WireWriter w = new WireWriter().writeVarInt(Protocol777.S2C_SET_TIME).writeLong(gameTime).writeVarInt(clockIdAndTicks.length / 2);
+		for (int i = 0; i < clockIdAndTicks.length; i += 2) {
+			w.writeVarInt((int) clockIdAndTicks[i]).writeVarLong(clockIdAndTicks[i + 1]).writeFloat(0.0F).writeFloat(1.0F);
+		}
+		return w.toByteArray();
+	}
+
+	private static byte[] playerAction(int action) {
+		return new WireWriter().writeVarInt(Protocol777.C2S_PLAYER_ACTION).writeVarInt(action).writeLong(64L)
+			.writeByte(0).writeVarInt(1).toByteArray();
+	}
+
+	/** Cuts {@code [20 s, 28 s)} of a 60 s recording with {@code extra} records mixed in; returns the clip's records. */
+	private static List<Rec> cutWith(Path dir, Rec... extra) throws IOException {
+		List<Rec> recs = buildSimpleRecording(1, 60 * SEC);
+		recs.addAll(List.of(extra));
+		recs.sort(java.util.Comparator.comparingLong(Rec::timeMicros));
+		Path src = dir.resolve("source.mcrec");
+		writeRecording(src, "conn", "rec", 0, recs);
+		Path out = ClipCutter.cutRecordingInPlace(src, List.of(new RecordingClip(src.toString(), "conn", 20 * SEC, 28 * SEC)),
+			new CutConfig(), dir).clips().getFirst().outputFile();
+		List<Rec> records = new ArrayList<>();
+		try (RecordingReader r = Recording.open(out).reader()) {
+			for (Rec rec = r.next(); rec != null; rec = r.next()) {
+				records.add(rec);
+			}
+		}
+		return records;
+	}
+
+	private static List<Rec> packets(List<Rec> records, boolean c2s, int id) {
+		return records.stream().filter(r -> r.phase() == Phase.PLAY && r.c2s() == c2s && r.packetId() == id).toList();
 	}
 
 	private static byte[] chunkCacheRadius(int r) {

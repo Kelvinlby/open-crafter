@@ -271,6 +271,17 @@ public final class Protocol777 {
 	public static final int CMD_OPEN_INVENTORY = 5;
 	public static final int CMD_START_FALL_FLYING = 6;
 
+	// ---- ServerboundPlayerActionPacket.Action ordinals -------------------------------------------
+	public static final int ACTION_START_DESTROY = 0;
+	public static final int ACTION_CHANGE_DESTROY_DIRECTION = 1;
+	public static final int ACTION_ABORT_DESTROY = 2;
+	public static final int ACTION_STOP_DESTROY = 3;
+	public static final int ACTION_DROP_ALL = 4;
+	public static final int ACTION_DROP_ITEM = 5;
+	public static final int ACTION_RELEASE_USE = 6;
+	public static final int ACTION_SWAP_OFFHAND = 7;
+	public static final int ACTION_STAB = 8;
+
 	private Protocol777() {
 	}
 
