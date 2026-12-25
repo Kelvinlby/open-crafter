@@ -2,7 +2,7 @@
 
 open-crafter is a three-part embodied AI platform for **Minecraft 26.3**:
 
-1. **Java Mod (`src/main`, `open-crafter-<ver>.jar`)** — In-game sensors (`vision`, `status`, `interaction`), executors (`input`, `inventory`), visual tweaks (`Hand View`, `Gaze`, `Contact Effects`, `Inventory View`, `Custom FOV`, `Full Bright`), and a low-latency local control + shared-memory frame interface. Shipped to end users with zero encoder code or dependencies.
+1. **Java Mod (`src/main`, `open-crafter-<ver>.jar`)** — In-game sensors (`vision`, `status`, `interaction`), executors (`input`, `inventory`), visual tweaks (`Hand View`, `Gaze`, `Contact Effects`, `Inventory View`, `Custom FOV`, `Full Bright`, `Hide Crosshair`), and a low-latency local control + shared-memory frame interface. Shipped to end users with zero encoder code or dependencies.
 2. **Recording Encoder (`src/encoder`, `open-crafter-encoder-<ver>.jar`)** — High-performance headless encoding engine that replays `.mcrec` packet recordings using user-provided Minecraft profiles and configurable preprocessing/filtering/labeling, writing compressed episodes to disk or streaming raw frames over local sockets. Never bundled in the gameplay mod jar.
 3. **Python Package (`python/opencrafter`, PyPI `opencrafter`)** — Synced 1:1 with the mod version. Used by ML researchers to read live sensors, command offline encoding/filtering/labeling (`encode_recordings`, `opencrafter` CLI), read episodes (`Episode`, `EncodedDataset`), or stream rendered packet data directly into PyTorch, TensorFlow, JAX/NumPy, and HuggingFace dataloaders (`PacketDataset`).
 
@@ -64,7 +64,7 @@ token=...)`, `OPENCRAFTER_ENDPOINT` / `OPENCRAFTER_TOKEN` / `OPENCRAFTER_INSTANC
 `/opencrafter` (or Mod Menu's configure button) opens the settings screen, built with
 [YetAnotherConfigLib](https://modrinth.com/mod/yacl), which ships inside the jar (a newer
 standalone copy wins). Tabs: **Hand View**, **Camera** (Gaze, custom FOV,
-full bright), **Effects** (Contact Effects, Inventory View) and **Connection** (transport channel and token, vision push
+full bright, crosshair), **Effects** (Contact Effects, Inventory View) and **Connection** (transport channel and token, vision push
 rate, input hold limits, status). Everything is
 persisted in `config/open-crafter.json`.
 
@@ -120,7 +120,10 @@ client-side Night Vision effect on the player (left out of the status sensor; a 
 the server is never touched), *Luminance* raises block or sky light to a minimum level for blocks
 and entities (chunks are rebuilt when it changes; vanilla's and Sodium's meshers).
 
-Both run alongside Singularity's modules of the same name. Open Crafter's FOV is applied first, so
+*Hide Crosshair* (Camera tab, off by default) never draws the crosshair, its attack indicator or
+the debug screen's 3D crosshair, so none of them is in RGB frames or flow. Aiming is unchanged.
+
+Custom FOV and Full Bright run alongside Singularity's modules of the same name. Open Crafter's FOV is applied first, so
 Singularity's Custom FOV and Zoom still come on top of it; both Full Brights stack (the brighter
 wins), and Open Crafter only renews or removes the Night Vision effect it added itself.
 

@@ -2,6 +2,7 @@ package mod.kelvinlby.opencrafter.client.config;
 
 import dev.isxander.yacl3.api.Option;
 import dev.isxander.yacl3.api.OptionGroup;
+import mod.kelvinlby.opencrafter.core.config.CrosshairConfig;
 import mod.kelvinlby.opencrafter.core.config.CustomFovConfig;
 import mod.kelvinlby.opencrafter.core.config.FullBrightConfig;
 import mod.kelvinlby.opencrafter.core.config.FullBrightConfig.BrightnessMode;
@@ -10,16 +11,17 @@ import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-/** How the world is drawn: a fixed field of view and full bright. */
+/** How the view is drawn: a fixed field of view, full bright and a hidden crosshair. */
 final class RenderSection {
 	private static final CustomFovConfig FOV_DEFAULTS = new CustomFovConfig();
 	private static final FullBrightConfig BRIGHT_DEFAULTS = new FullBrightConfig();
+	private static final CrosshairConfig CROSSHAIR_DEFAULTS = new CrosshairConfig();
 
 	private RenderSection() {
 	}
 
-	static List<OptionGroup> groups(CustomFovConfig fov, FullBrightConfig bright) {
-		return List.of(customFov(fov), fullBright(bright));
+	static List<OptionGroup> groups(CustomFovConfig fov, FullBrightConfig bright, CrosshairConfig crosshair) {
+		return List.of(customFov(fov), fullBright(bright), crosshair(crosshair));
 	}
 
 	private static OptionGroup customFov(CustomFovConfig draft) {
@@ -42,6 +44,12 @@ final class RenderSection {
 			.option(Options.intSlider("render.full_bright.minimum_light_level", BRIGHT_DEFAULTS.minimumLightLevel,
 				FullBrightConfig.MIN_LIGHT_LEVEL, FullBrightConfig.MAX_LIGHT_LEVEL,
 				() -> draft.minimumLightLevel, value -> draft.minimumLightLevel = value))
+			.build();
+	}
+
+	private static OptionGroup crosshair(CrosshairConfig draft) {
+		return Tabs.group("render.crosshair")
+			.option(Options.bool("render.crosshair.hidden", CROSSHAIR_DEFAULTS.hidden, () -> draft.hidden, value -> draft.hidden = value))
 			.build();
 	}
 

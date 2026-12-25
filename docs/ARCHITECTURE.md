@@ -43,6 +43,7 @@ Feature areas are `ModModule`s, installed by `client.OpenCrafterClient` with a `
 | Contact effects (cracks, break shrink, hinge swing, hit push) | `client.contact` (pure math & `EffectClock` in `client.contact.anim`) | `open-crafter.contact.mixins.json` |
 | Custom FOV | `client.fov` | `open-crafter.fov.mixins.json` |
 | Full Bright (Gamma, Potion, Luminance per dimension) | `client.fullbright` | `open-crafter.fullbright.mixins.json` |
+| Hidden crosshair | `client.crosshair` | `open-crafter.crosshair.mixins.json` |
 | Temporary block models, chunk-mesh hidden-block overrides & world-submit hooks (shared by contact effects and Hand View) | `client.worldblock` | `open-crafter.worldblock.mixins.json` |
 | Shader mod detection (shared) | `client.compat` | – |
 | Settings screen | `client.config` | – |

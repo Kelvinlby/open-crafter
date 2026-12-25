@@ -68,6 +68,10 @@
 			"environment": "client"
 		},
 		{
+			"config": "open-crafter.crosshair.mixins.json",
+			"environment": "client"
+		},
+		{
 			"config": "open-crafter.worldblock.mixins.json",
 			"environment": "client"
 		}

@@ -14,6 +14,7 @@ public final class OpenCrafterConfig {
 	public ContactEffectsConfig contactEffects = new ContactEffectsConfig();
 	public CustomFovConfig customFov = new CustomFovConfig();
 	public FullBrightConfig fullBright = new FullBrightConfig();
+	public CrosshairConfig crosshair = new CrosshairConfig();
 
 	/** Replaces any missing or null sections (e.g. from partial or hand-edited JSON) with defaults. */
 	public void normalize() {
@@ -53,5 +54,8 @@ public final class OpenCrafterConfig {
 			fullBright = new FullBrightConfig();
 		}
 		fullBright.normalize();
+		if (crosshair == null) {
+			crosshair = new CrosshairConfig();
+		}
 	}
 }
