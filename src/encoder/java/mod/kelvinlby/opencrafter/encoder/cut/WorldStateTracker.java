@@ -372,7 +372,6 @@ final class WorldStateTracker {
 				int slot = r.readVarInt();
 				lastHeldSlot = rec;
 				currentHotbarSlot = slot;
-				inventoryJournal.add(rec);
 			}
 			case Protocol777.S2C_SET_CAMERA -> {
 				r.readVarInt();
@@ -1474,7 +1473,7 @@ final class WorldStateTracker {
 
 	private void emitTimedSyncBurst(List<Rec> out, long timeMicros, long targetOrigMicros) throws CutException {
 		if (lastSetTime != null) {
-			emitPlayS2C(out, timeMicros, rewriteSetTime(lastSetTime, lastSetTimeMicros, targetOrigMicros));
+			emitPlayS2C(out, timeMicros, rewriteSetTime(lastSetTime, Math.max(lastSetTimeMicros, this.loadedMicros), targetOrigMicros));
 		}
 		emitBorder(out, timeMicros, targetOrigMicros);
 		for (EntityState entity : liveEntities.values()) {
@@ -1484,7 +1483,7 @@ final class WorldStateTracker {
 			emitEntityTimedEffects(out, timeMicros, localPlayerExtras, targetOrigMicros);
 		}
 		for (TimedCooldown cd : cooldowns.values()) {
-			long elapsedTicks = signedElapsedTicks(cd.timeMicros, targetOrigMicros);
+			long elapsedTicks = signedElapsedTicks(Math.max(cd.timeMicros, this.loadedMicros), targetOrigMicros);
 			long rem = cd.durationTicks - elapsedTicks;
 			if (rem > 0) {
 				out.add(Rec.packet(false, Phase.PLAY, timeMicros,
@@ -1511,7 +1510,7 @@ final class WorldStateTracker {
 				out.add(Rec.packet(false, Phase.PLAY, timeMicros,
 					WireWriter.s2cUpdateMobEffect(eff.entityId, eff.effectId, eff.amplifier, -1, eff.flags)));
 			} else {
-				long elapsed = signedElapsedTicks(eff.timeMicros, targetOrigMicros);
+				long elapsed = signedElapsedTicks(Math.max(eff.timeMicros, this.loadedMicros), targetOrigMicros);
 				long rem = eff.duration - elapsed;
 				if (rem > 0) {
 					out.add(Rec.packet(false, Phase.PLAY, timeMicros,

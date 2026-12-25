@@ -459,6 +459,36 @@ class ClipCutterTest {
 			"Cut clip stream must reach endMicros even when original ended on a skipped FLAG_RAW frame");
 	}
 
+	@Test
+	void staleS2CHeldSlotDoesNotClobberLaterClientSlotSwitch(@TempDir Path tempDir) throws IOException {
+		List<Rec> recs = buildSimpleRecording(1, 30 * SEC);
+		// Early S2C_SET_HELD_SLOT(2) followed later by C2S_SET_CARRIED_ITEM(5) before clip start
+		recs.add(5, Rec.packet(false, Phase.PLAY, 35_000, WireWriter.s2cSetHeldSlot(2)));
+		recs.add(Rec.packet(true, Phase.PLAY, 10 * SEC, WireWriter.c2sSetCarriedItem(5)));
+		recs.sort(java.util.Comparator.comparingLong(Rec::timeMicros));
+
+		Path src = tempDir.resolve("held_slot.mcrec");
+		writeRecording(src, "conn-slot", "rec-slot", 0, recs);
+
+		ClipCutter.RecordingCutResult res = ClipCutter.cutRecordingInPlace(
+			src, List.of(new RecordingClip(src.toString(), "conn-slot", 20 * SEC, 28 * SEC)),
+			new CutConfig(), tempDir);
+		ClipCutter.CutClipResult clip = res.clips().getFirst();
+
+		List<Integer> emittedSlots = new ArrayList<>();
+		try (RecordingReader r = Recording.open(clip.outputFile()).reader()) {
+			Rec rec;
+			while ((rec = r.next()) != null) {
+				if (rec.phase() == Phase.PLAY && !rec.c2s() && rec.packetId() == Protocol777.S2C_SET_HELD_SLOT) {
+					WireReader wr = new WireReader(rec.data());
+					wr.readVarInt();
+					emittedSlots.add(wr.readVarInt());
+				}
+			}
+		}
+		assertEquals(List.of(5), emittedSlots, "Must emit only authoritative slot 5 without stale S2C_SET_HELD_SLOT(2)");
+	}
+
 	// ---- Helpers ---------------------------------------------------------------------------------
 
 	private static List<Rec> buildSimpleRecording(int playerId, long durationMicros) {
