@@ -444,6 +444,12 @@ public final class ClipCutter {
 		json.addProperty("protocolVersion", EncoderVersion.protocolVersion());
 		json.addProperty("serverProtocolVersion", EncoderVersion.protocolVersion());
 		json.addProperty("minecraftVersion", EncoderVersion.minecraftVersion());
+		json.remove("serverPacketVersion");
+		json.remove("protocolTable");
+		json.remove("rawC2S");
+		json.remove("rawProtocolVersion");
+		json.remove("rawProtocolTable");
+		json.remove("bootstrapRecords");
 		json.addProperty("segmentStartMicros", fastPath ? sourceHeader.segmentStartMicros() : 0L);
 		json.addProperty("bootstrapComplete", true);
 		String origRecId = nonBlankString(json, "recordingId");

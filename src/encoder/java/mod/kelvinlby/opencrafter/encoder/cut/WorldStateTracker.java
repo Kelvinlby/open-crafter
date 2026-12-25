@@ -28,6 +28,9 @@ final class WorldStateTracker {
 	private boolean inPlay;
 	private boolean seenLogin;
 	private boolean seenPlayerLoaded;
+	private boolean replayLoadSettled;
+	private long playerLoadedPacketMicros = -1;
+	private int initialChunksReceived;
 	private long loadedMicros = -1;
 	private boolean inBundle;
 
@@ -224,6 +227,12 @@ final class WorldStateTracker {
 				int cx = r.readInt();
 				int cz = r.readInt();
 				liveChunks.put(WireReader.chunkKey(cx, cz), new ChunkState(rec));
+				initialChunksReceived++;
+				if (seenPlayerLoaded && !replayLoadSettled
+					&& (initialChunksReceived >= 9 || rec.timeMicros() - playerLoadedPacketMicros > 1_000_000L)) {
+					loadedMicros = rec.timeMicros();
+					replayLoadSettled = true;
+				}
 			}
 			case Protocol777.S2C_FORGET_LEVEL_CHUNK -> {
 				long key = WireReader.chunkPosLongToKey(r.readLong());
@@ -645,6 +654,10 @@ final class WorldStateTracker {
 				if (!seenPlayerLoaded) {
 					seenPlayerLoaded = true;
 					loadedMicros = rec.timeMicros();
+					playerLoadedPacketMicros = rec.timeMicros();
+					if (initialChunksReceived > 0) {
+						replayLoadSettled = true;
+					}
 				}
 			}
 			case Protocol777.C2S_MOVE_PLAYER_POS -> {
@@ -1204,6 +1217,7 @@ final class WorldStateTracker {
 		emitPlayS2C(out, preLoadTime, loginPacket);
 		emitPlayS2C(out, preLoadTime, lastRespawn);
 		emitPlayS2C(out, preLoadTime, lastTickingState);
+		// Initial time for LOADING sky/lightmap; re-synced post-load at keepStartNew - pingMicros for tick-exact parity.
 		if (lastSetTime != null) {
 			emitPlayS2C(out, preLoadTime, rewriteSetTime(lastSetTime, lastSetTimeMicros, origKeepStartMicros));
 		}
@@ -1214,7 +1228,6 @@ final class WorldStateTracker {
 		for (Rec gr : gameRuleValues) {
 			emitPlayS2C(out, preLoadTime, gr);
 		}
-		emitBorder(out, preLoadTime, origKeepStartMicros);
 		emitPlayS2C(out, preLoadTime, lastDefaultSpawn);
 		emitPlayS2C(out, preLoadTime, lastServerData);
 		emitPlayS2C(out, preLoadTime, lastCommands);
@@ -1303,7 +1316,7 @@ final class WorldStateTracker {
 			}
 			emitPlayS2C(out, preLoadTime, entity.lastMinecartMove);
 			emitPlayS2C(out, preLoadTime, entity.lastProjectilePower);
-			emitEntityExtras(out, preLoadTime, entity.extras, origKeepStartMicros);
+			emitEntityStaticExtras(out, preLoadTime, entity.extras);
 		}
 
 		// Entity relations (after all entities exist)
@@ -1330,14 +1343,7 @@ final class WorldStateTracker {
 			emitPlayS2C(out, preLoadTime, lastCamera);
 		}
 		if (localPlayerExtras != null) {
-			emitEntityExtras(out, preLoadTime, localPlayerExtras, origKeepStartMicros);
-		}
-		for (TimedCooldown cd : cooldowns.values()) {
-			long elapsedTicks = elapsedTicks(cd.timeMicros, origKeepStartMicros);
-			long rem = cd.durationTicks - elapsedTicks;
-			if (rem > 0) {
-				out.add(Rec.packet(false, Phase.PLAY, preLoadTime, WireWriter.s2cCooldown(cd.group, (int) Math.min(Integer.MAX_VALUE, rem))));
-			}
+			emitEntityStaticExtras(out, preLoadTime, localPlayerExtras);
 		}
 		emitPlayS2C(out, preLoadTime, lastCombatKill);
 
@@ -1384,12 +1390,8 @@ final class WorldStateTracker {
 			}
 		}
 
-		// Final player C2S sync tick on exact TPS grid
+		// Final player C2S sync tick on exact TPS grid (hotbar slot is already synced authoritatively via S2C_SET_HELD_SLOT)
 		boolean emittedSyncC2S = false;
-		if (currentHotbarSlot >= 0 && currentHotbarSlot < 9) {
-			out.add(Rec.packet(true, Phase.PLAY, tCursor, WireWriter.c2sSetCarriedItem(currentHotbarSlot)));
-			emittedSyncC2S = true;
-		}
 		if (lastPlayerInput != null) {
 			out.add(Rec.packet(true, Phase.PLAY, tCursor, lastPlayerInput));
 			emittedSyncC2S = true;
@@ -1418,20 +1420,32 @@ final class WorldStateTracker {
 			tCursor += tickMicros;
 		}
 
-		// 5. Align keepStartNew onto exact TPS grid (and 1s clip boundary at 20 TPS)
-		long minKeepStartNew = tCursor;
+		// 5. Align keepStartNew onto the exact original FramePacer grid (preserving phase mod alignUnit)
+		long effectivePing = Math.max(0L, pingMicros);
+		long minKeepStartNew = tCursor + effectivePing;
 		if (lastPostLoadS2C >= 0) {
 			minKeepStartNew = Math.max(minKeepStartNew, lastPostLoadS2C + s2cStepMicros);
 		}
 		long prerollActual = origClipStartMicros - origKeepStartMicros;
 		long alignUnit = Math.abs(activeTps - 20.0) < 1e-6 ? 1_000_000L : tickMicros;
+		long origPhase = Math.floorMod(origClipStartMicros - this.loadedMicros, alignUnit);
 		long minClipStartNew = Math.max(minKeepStartNew + prerollActual, tLoaded + alignUnit);
-		long alignedOffset = ceilMultiple(minClipStartNew - tLoaded, alignUnit);
-		long newClipStart = tLoaded + alignedOffset;
+		long minDelta = Math.max(0L, minClipStartNew - tLoaded - origPhase);
+		long newClipStart = tLoaded + ceilMultiple(minDelta, alignUnit) + origPhase;
 		long keepStartNew = newClipStart - prerollActual;
+
+		// Emit tick-aged S2C state (SetTime, MobEffects, Cooldowns, WorldBorder) at keepStartNew - pingMicros
+		// so RecordFeed.deliverS2C delivers them at exact replayMicros = keepStartNew with zero loading-tick drift.
+		long tSyncS2C = Math.max(tCursor, keepStartNew - effectivePing);
+		long syncTargetOrigMicros = origKeepStartMicros - effectivePing;
+		boolean emittedTimedSync = false;
 
 		// Fill any sub-second alignment ticks on the exact TPS cadence so TickSchedule has zero gap
 		while (tCursor + tickMicros <= keepStartNew) {
+			if (!emittedTimedSync && tCursor > tSyncS2C) {
+				emitTimedSyncBurst(out, tSyncS2C, syncTargetOrigMicros);
+				emittedTimedSync = true;
+			}
 			if (hasLocalPlayerPos) {
 				out.add(Rec.packet(true, Phase.PLAY, tCursor, WireWriter.c2sMovePlayerPosRot(
 					localPlayerMotion.pos().x(), localPlayerMotion.pos().y(), localPlayerMotion.pos().z(),
@@ -1440,11 +1454,35 @@ final class WorldStateTracker {
 			out.add(Rec.packet(true, Phase.PLAY, tCursor, WireWriter.c2sClientTickEnd()));
 			tCursor += tickMicros;
 		}
+		if (!emittedTimedSync) {
+			emitTimedSyncBurst(out, tSyncS2C, syncTargetOrigMicros);
+		}
 
 		return new SnapshotPrefix(out, tLoaded, keepStartNew, activeTps);
 	}
 
-	private void emitEntityExtras(List<Rec> out, long timeMicros, EntityExtras extras, long targetOrigMicros) {
+	private void emitTimedSyncBurst(List<Rec> out, long timeMicros, long targetOrigMicros) throws CutException {
+		if (lastSetTime != null) {
+			emitPlayS2C(out, timeMicros, rewriteSetTime(lastSetTime, lastSetTimeMicros, targetOrigMicros));
+		}
+		emitBorder(out, timeMicros, targetOrigMicros);
+		for (EntityState entity : liveEntities.values()) {
+			emitEntityTimedEffects(out, timeMicros, entity.extras, targetOrigMicros);
+		}
+		if (localPlayerExtras != null) {
+			emitEntityTimedEffects(out, timeMicros, localPlayerExtras, targetOrigMicros);
+		}
+		for (TimedCooldown cd : cooldowns.values()) {
+			long elapsedTicks = signedElapsedTicks(cd.timeMicros, targetOrigMicros);
+			long rem = cd.durationTicks - elapsedTicks;
+			if (rem > 0) {
+				out.add(Rec.packet(false, Phase.PLAY, timeMicros,
+					WireWriter.s2cCooldown(cd.group, (int) Math.min(Integer.MAX_VALUE, rem))));
+			}
+		}
+	}
+
+	private static void emitEntityStaticExtras(List<Rec> out, long timeMicros, EntityExtras extras) {
 		for (Rec d : extras.entityDataPackets) {
 			emitPlayS2C(out, timeMicros, d);
 		}
@@ -1454,12 +1492,15 @@ final class WorldStateTracker {
 		for (Rec attr : extras.attributePackets) {
 			emitPlayS2C(out, timeMicros, attr);
 		}
+	}
+
+	private void emitEntityTimedEffects(List<Rec> out, long timeMicros, EntityExtras extras, long targetOrigMicros) {
 		for (TimedMobEffect eff : extras.mobEffects.values()) {
 			if (eff.duration == -1) {
 				out.add(Rec.packet(false, Phase.PLAY, timeMicros,
 					WireWriter.s2cUpdateMobEffect(eff.entityId, eff.effectId, eff.amplifier, -1, eff.flags)));
 			} else {
-				long elapsed = elapsedTicks(eff.timeMicros, targetOrigMicros);
+				long elapsed = signedElapsedTicks(eff.timeMicros, targetOrigMicros);
 				long rem = eff.duration - elapsed;
 				if (rem > 0) {
 					out.add(Rec.packet(false, Phase.PLAY, timeMicros,
@@ -1510,8 +1551,8 @@ final class WorldStateTracker {
 	}
 
 	private Rec rewriteSetTime(Rec original, long origMicros, long targetMicros) throws CutException {
-		double elapsed = tickingFrozen ? 0.0 : Math.max(0.0, (targetMicros - origMicros) * activeTps / 1_000_000.0);
-		if (elapsed < 0.5) {
+		double elapsed = tickingFrozen ? 0.0 : (targetMicros - origMicros) * activeTps / 1_000_000.0;
+		if (Math.abs(elapsed) < 0.5) {
 			return original;
 		}
 		WireReader r = new WireReader(original.data());
@@ -1526,7 +1567,7 @@ final class WorldStateTracker {
 		}
 		WireWriter w = new WireWriter()
 			.writeVarInt(Protocol777.S2C_SET_TIME)
-			.writeLong(gameTime + Math.round(elapsed))
+			.writeLong(Math.max(0L, gameTime + Math.round(elapsed)))
 			.writeVarInt(count);
 		for (int i = 0; i < count; i++) {
 			int clockId = r.readVarInt();
@@ -1536,8 +1577,11 @@ final class WorldStateTracker {
 			if (rate > 0.0F) {
 				double adv = elapsed * rate + partialTick;
 				long whole = (long) Math.floor(adv);
-				totalTicks += whole;
-				partialTick = (float) (adv - whole);
+				long newTotal = totalTicks + whole;
+				if (newTotal >= 0) {
+					totalTicks = newTotal;
+					partialTick = (float) (adv - whole);
+				}
 			}
 			w.writeVarInt(clockId).writeVarLong(totalTicks).writeFloat(partialTick).writeFloat(rate);
 		}
@@ -1559,8 +1603,8 @@ final class WorldStateTracker {
 		return w.toByteArray();
 	}
 
-	private long elapsedTicks(long fromMicros, long toMicros) {
-		if (tickingFrozen || toMicros <= fromMicros) {
+	private long signedElapsedTicks(long fromMicros, long toMicros) {
+		if (tickingFrozen) {
 			return 0L;
 		}
 		return Math.round((toMicros - fromMicros) * activeTps / 1_000_000.0);

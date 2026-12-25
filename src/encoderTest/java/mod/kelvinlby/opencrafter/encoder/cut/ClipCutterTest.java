@@ -359,6 +359,80 @@ class ClipCutterTest {
 		assertTrue(Files.isRegularFile(unused), "Zero-clip pruning must be skipped when any recording fails");
 	}
 
+	@Test
+	void preservesExactFrameGridPhaseAndPingCompensatedEffects(@TempDir Path tempDir) throws IOException {
+		List<Rec> recs = new ArrayList<>();
+		recs.add(Rec.packet(false, Phase.CONFIGURATION, 0, new byte[]{1, 2}));
+		recs.add(Rec.packet(false, Phase.PLAY, 10_000, loginPacket(1)));
+		recs.add(Rec.packet(false, Phase.PLAY, 20_000, chunkCacheRadius(8)));
+		recs.add(Rec.packet(false, Phase.PLAY, 25_000, chunkCacheCenter(0, 0)));
+		recs.add(Rec.packet(false, Phase.PLAY, 30_000, chunkPacket(0, 0, 2048)));
+		// Non-aligned PlayerLoaded timestamp (37,421 us phase!)
+		long origLoaded = 1_037_421L;
+		recs.add(Rec.packet(true, Phase.PLAY, origLoaded, WireWriter.c2sPlayerLoaded()));
+		// Effect added at 10s with duration 600 ticks (30s at 20 TPS); ping = 100ms (2 ticks)
+		recs.add(Rec.packet(false, Phase.PLAY, 10 * SEC, WireWriter.s2cUpdateMobEffect(1, 5, 0, 600, (byte) 0x03)));
+		for (long t = origLoaded + 50_000L; t <= 40 * SEC; t += 50_000L) {
+			recs.add(Rec.packet(true, Phase.PLAY, t, WireWriter.c2sMovePlayerPosRot(0.0, 64.0, 0.0, 0.0F, 0.0F, true, false)));
+			recs.add(Rec.packet(true, Phase.PLAY, t, WireWriter.c2sClientTickEnd()));
+		}
+
+		Path src = tempDir.resolve("phase_test.mcrec");
+		writeRecording(src, "conn-phase", "rec-phase", 100, recs);
+
+		long origClipStart = 30 * SEC;
+		long origClipEnd = 38 * SEC;
+		CutConfig cfg = new CutConfig();
+		cfg.prerollSeconds = 2.0; // origKeepStart = 28s
+		cfg.postrollSeconds = 1.0;
+
+		ClipCutter.RecordingCutResult res = ClipCutter.cutRecordingInPlace(
+			src, List.of(new RecordingClip(src.toString(), "conn-phase", origClipStart, origClipEnd)), cfg, tempDir);
+		ClipCutter.CutClipResult clip = res.clips().getFirst();
+
+		long cutLoaded = -1;
+		long effectTime = -1;
+		int effectDuration = -1;
+		int c2sCarriedCount = 0;
+		try (RecordingReader r = Recording.open(clip.outputFile()).reader()) {
+			McrecHeader h = r.header();
+			assertFalse(h.json().has("rawC2S"));
+			assertFalse(h.json().has("bootstrapRecords"));
+			Rec rec;
+			while ((rec = r.next()) != null) {
+				if (rec.phase() != Phase.PLAY) {
+					continue;
+				}
+				int pid = rec.packetId();
+				if (rec.c2s() && pid == Protocol777.C2S_PLAYER_LOADED && cutLoaded < 0) {
+					cutLoaded = rec.timeMicros();
+				} else if (rec.c2s() && pid == Protocol777.C2S_SET_CARRIED_ITEM) {
+					c2sCarriedCount++;
+				} else if (!rec.c2s() && pid == Protocol777.S2C_UPDATE_MOB_EFFECT) {
+					WireReader wr = new WireReader(rec.data());
+					wr.readVarInt();
+					wr.readVarInt();
+					wr.readVarInt();
+					wr.readVarInt();
+					effectDuration = wr.readVarInt();
+					effectTime = rec.timeMicros();
+				}
+			}
+		}
+
+		// Exact FramePacer phase preservation modulo 1s (and 50ms)
+		assertEquals(Math.floorMod(origClipStart - origLoaded, SEC),
+			Math.floorMod(clip.newClip().startMicros() - cutLoaded, SEC),
+			"Cut clip must preserve exact FramePacer grid phase");
+		assertEquals(0, c2sCarriedCount, "No redundant synthetic C2S SetCarriedItem should be emitted");
+		// First record at >= 28s is 28_037_421 us; timed sync S2C is emitted at keepStartNew - ping (100ms)
+		long effectiveOrigKeepStart = origLoaded + 540L * 50_000L; // 28_037_421 us
+		long keepStartNew = effectiveOrigKeepStart - clip.timeShiftMicros();
+		assertEquals(keepStartNew - 100_000L, effectTime, "Timed sync S2C must be emitted at keepStartNew - ping");
+		// At effectiveOrigKeepStart (28.037421s), elapsed since 10s + 0.1s ping = 17.937421s = 359 ticks -> 600 - 359 = 241 ticks
+		assertEquals(241, effectDuration, "Effect duration must compensate for both ping and pre-clip ticks");
+	}
+
 	// ---- Helpers ---------------------------------------------------------------------------------
 
 	private static List<Rec> buildSimpleRecording(int playerId, long durationMicros) {
